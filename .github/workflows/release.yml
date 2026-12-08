@@ -33,25 +33,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Same script CI runs: compares the tag with app/build.gradle.kts and
+      # exports VERSION_NAME/VERSION_CODE for every later step.
       - name: Check version
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NAME=$(grep -m1 -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          VERSION_CODE=$(grep -m1 -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
-          [ -n "$VERSION_NAME" ] || { echo "::error::versionName not found in app/build.gradle.kts"; exit 1; }
-          [ -n "$VERSION_CODE" ] || { echo "::error::versionCode not found in app/build.gradle.kts"; exit 1; }
-          [ "$VERSION_CODE" -ge 1 ] || { echo "::error::versionCode must be a positive integer"; exit 1; }
-          echo "versionName=$VERSION_NAME versionCode=$VERSION_CODE tag=$GITHUB_REF_NAME"
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
-            TAG_VERSION="${GITHUB_REF_NAME#v}"
-            [ "$TAG_VERSION" = "$VERSION_NAME" ] || {
-              echo "::error::Tag $TAG_VERSION does not match versionName $VERSION_NAME"
-              exit 1
-            }
-          fi
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+        run: bash scripts/bump_version.sh --check --github-env
 
       - name: Set up JDK
         uses: actions/setup-java@v4

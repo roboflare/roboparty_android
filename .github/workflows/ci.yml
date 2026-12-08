@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    # Tags are checked too, so a tag that disagrees with app/build.gradle.kts
+    # fails here instead of at release time.
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -19,6 +22,21 @@ env:
   BUILD_TOOLS: build-tools;37.0.0
 
 jobs:
+  version:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Same check as release.yml: the version sources must be readable and the
+      # tag (when the ref is one) must match versionName.
+      - name: Check tag and app version
+        run: bash scripts/bump_version.sh --check
+
   coverage:
     name: Coverage gates
     runs-on: ubuntu-latest
