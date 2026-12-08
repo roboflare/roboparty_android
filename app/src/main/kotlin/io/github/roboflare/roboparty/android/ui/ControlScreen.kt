@@ -66,9 +66,15 @@ fun ControlScreen(state: UiState, actions: UiActions) {
             Button(onClick = actions.onConnect, modifier = Modifier.weight(1f)) { Text("连接") }
             if (state.phase == SessionPhase.LEASED) {
                 OutlinedButton(onClick = actions.onRelease, modifier = Modifier.weight(1f)) { Text("释放控制") }
-            } else {
+            } else if (state.phase != SessionPhase.ERROR) {
                 Button(onClick = actions.onAcquire, modifier = Modifier.weight(1f)) { Text("获取控制") }
             }
+        }
+
+        if (state.phase == SessionPhase.ERROR) {
+            // ERROR is terminal for this session: acquiring again would only fail, so point
+            // the operator at the reconnect button instead.
+            Text("会话已断开，请点击「连接」重新建立会话。", color = MaterialTheme.colorScheme.error)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

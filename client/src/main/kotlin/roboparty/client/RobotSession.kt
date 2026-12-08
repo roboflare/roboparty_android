@@ -36,6 +36,9 @@ import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+/** Server errors that end control but not the session; see [RobotSession.applyServerError]. */
+private val STOP_ERROR_CODES = setOf("CONTROL_STOPPED", "STOPPED", "STOP_FAILED")
+
 enum class SessionPhase {
     DISCONNECTED,
     CONNECTING,
@@ -158,22 +161,37 @@ class RobotSession(
         // A late ack from a previous release must never be mistaken for this grant.
         dropLeaseEvents()
         transport.send(JsonMessages.encode(JsonMessages.leaseAcquire()))
-        val event = awaitEvent({ isLeaseGrant(it) }, RESPONSE_TIMEOUT_MS)
-        val lease = (event as ServerEvent.LeaseEvent).value
-        ServerErrors.fromLeaseStatus(lease.status)?.let { throw it }
-        require(lease.status?.lowercase() == "acquired") {
-            "unexpected lease response: ${lease.status}"
+        try {
+            val event = awaitEvent({ isLeaseGrant(it) }, RESPONSE_TIMEOUT_MS)
+            val lease = (event as ServerEvent.LeaseEvent).value
+            ServerErrors.fromLeaseStatus(lease.status)?.let { throw it }
+            require(lease.status?.lowercase() == "acquired") {
+                "unexpected lease response: ${lease.status}"
+            }
+            leased = true
+            applyLeaseHint(lease)
+            _lastError.value = null
+            _state.value = _state.value.copy(
+                phase = SessionPhase.LEASED,
+                detail = null,
+                leased = true,
+                leaseStatus = "acquired",
+            )
+            startHeartbeat()
+            startInputLoop()
+        } catch (error: Throwable) {
+            // A busy robot, a rejected grant or a timeout is a race, not a dead session:
+            // roll back to IDLE so the operator can retry instead of sitting in LEASE_PENDING.
+            if (!leased && _state.value.phase == SessionPhase.LEASE_PENDING) {
+                _state.value = _state.value.copy(
+                    phase = SessionPhase.IDLE,
+                    detail = null,
+                    leased = false,
+                    leaseStatus = "idle",
+                )
+            }
+            throw error
         }
-        leased = true
-        applyLeaseHint(lease)
-        _state.value = _state.value.copy(
-            phase = SessionPhase.LEASED,
-            detail = null,
-            leased = true,
-            leaseStatus = "acquired",
-        )
-        startHeartbeat()
-        startInputLoop()
     }
 
     override suspend fun release() {
@@ -282,6 +300,7 @@ class RobotSession(
             RESPONSE_TIMEOUT_MS,
         )
         _state.value = _state.value.copy(phase = SessionPhase.IDLE, detail = null)
+        _lastError.value = null
     }
 
     override suspend fun close() {
@@ -404,11 +423,10 @@ class RobotSession(
                 }
             }
 
-            is ServerEvent.ErrorServerEvent -> {
-                val message = "${event.value.code ?: "ERROR"}: ${event.value.message.orEmpty()}"
-                _lastError.value = message
-                _state.value = _state.value.copy(phase = SessionPhase.ERROR, detail = message)
-            }
+            is ServerEvent.ErrorServerEvent -> applyServerError(
+                event.value.code,
+                "${event.value.code ?: "ERROR"}: ${event.value.message.orEmpty()}",
+            )
 
             is ServerEvent.TelemetryServerEvent -> {
                 val raw = event.value.raw
@@ -437,6 +455,35 @@ class RobotSession(
     private fun applyLeaseHint(lease: LeaseState) {
         lease.ttl_ms?.let { leaseTtlMs = it }
         lease.input_timeout_ms?.let { inputTimeoutMs = it }
+    }
+
+    /**
+     * `ERROR` is terminal, so only transport, auth and protocol-version failures may land
+     * there. rp_server answers a contended `lease.acquire` with `error{CONTROL_BUSY}`; that
+     * must leave the session usable, otherwise one lost race bricks the app until reconnect.
+     */
+    private fun applyServerError(code: String?, message: String) {
+        _lastError.value = message
+        when {
+            !ServerErrors.isRecoverable(code) -> {
+                _state.value = _state.value.copy(phase = SessionPhase.ERROR, detail = message)
+            }
+
+            code != null && code.uppercase() in STOP_ERROR_CODES -> {
+                leased = false
+                _state.value = _state.value.copy(
+                    phase = SessionPhase.STOPPED,
+                    detail = null,
+                    leased = false,
+                    leaseStatus = "stopped",
+                )
+            }
+
+            else -> {
+                // acquire() rolls LEASE_PENDING back to IDLE after the thrown LeaseBusyException.
+                _state.value = _state.value.copy(detail = null)
+            }
+        }
     }
 
     /** `acquired`/`heartbeat`/`busy`/`stopped` all answer an acquire; `released` never does. */

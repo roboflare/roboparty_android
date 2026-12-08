@@ -1,10 +1,14 @@
 package roboparty.protocol
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -377,30 +381,82 @@ class ProtocolTest {
     }
 
     @Test
-    fun `pairing canonical json sorts keys and handles null optionals`() {
+    fun `pairing canonical json keeps the rp_server float literal`() {
+        // Byte-for-byte the payload rp_server puts in the pairing URI: expiresAt is
+        // time.time() + ttl, so it carries a fractional part.
+        val payload = """{"version":1,"code":"303059","expiresAt":1796731046.1488352,"tlsEnabled":true,"tlsSpkiSha256":"tls","deviceSpkiSha256":"device","softwareSn":"sn","serial":"serial","machineId":"machine","signature":"vIOCRdbU"}"""
+
+        assertEquals(
+            """{"code":"303059","deviceSpkiSha256":"device","expiresAt":1796731046.1488352,"machineId":"machine","serial":"serial","softwareSn":"sn","tlsEnabled":true,"tlsSpkiSha256":"tls","version":1}""",
+            canonicalPairingJson(ProtocolJson.json.parseToJsonElement(payload).jsonObject),
+        )
+    }
+
+    @Test
+    fun `pairing canonical json fills absent optionals with null`() {
+        val payload = """{"version":1,"code":"123456","expiresAt":99,"serial":null}"""
+
+        assertEquals(
+            """{"code":"123456","deviceSpkiSha256":null,"expiresAt":99,"machineId":null,"serial":null,"softwareSn":null,"tlsEnabled":null,"tlsSpkiSha256":null,"version":1}""",
+            canonicalPairingJson(ProtocolJson.json.parseToJsonElement(payload).jsonObject),
+        )
+    }
+
+    @Test
+    fun `pairing canonical json escapes strings like python`() {
+        val payload = buildJsonObject {
+            put("version", 1)
+            put("code", "a\"b\\c\nd\re\tf\bg\u000Ch\u0001i\u00e9")
+            put("expiresAt", 99)
+            put("serial", JsonNull)
+            put("machineId", JsonArray(listOf(JsonPrimitive(1))))
+        }
+
+        assertEquals(
+            """{"code":"a\"b\\c\nd\re\tf\bg\fh\u0001i\u00e9","deviceSpkiSha256":null,"expiresAt":99,"machineId":null,"serial":null,"softwareSn":null,"tlsEnabled":null,"tlsSpkiSha256":null,"version":1}""",
+            canonicalPairingJson(payload),
+        )
+    }
+
+    @Test
+    fun `pairing payload expiry normalises seconds and milliseconds`() {
         val payload = PairingPayload(
             version = 1,
             code = "123456",
-            expiresAt = 99L,
+            expiresAt = 1796731046.0,
             tlsEnabled = true,
             tlsSpkiSha256 = "tls",
             deviceSpkiSha256 = "device",
             softwareSn = "sn",
             serial = "serial",
             machineId = "machine",
-            signature = "ignored",
+            signature = "sig",
         )
+        assertEquals(1, payload.version)
+        assertEquals("123456", payload.code)
+        assertTrue(payload.tlsEnabled)
+        assertEquals("tls", payload.tlsSpkiSha256)
+        assertEquals("device", payload.deviceSpkiSha256)
+        assertEquals("sn", payload.softwareSn)
+        assertEquals("serial", payload.serial)
+        assertEquals("machine", payload.machineId)
+        assertEquals("sig", payload.signature)
+        assertEquals(payload, payload.copy())
+        assertTrue(payload.toString().contains("PairingPayload(version=1"))
 
-        assertEquals(
-            """{"code":"123456","deviceSpkiSha256":"device","expiresAt":99,"machineId":"machine","serial":"serial","softwareSn":"sn","tlsEnabled":true,"tlsSpkiSha256":"tls","version":1}""",
-            payload.canonicalJson(),
-        )
-        assertEquals("ignored", payload.signature)
+        assertEquals(1796731046000L, payload.expiresAtMillis())
+        assertEquals(1796731046125L, PairingPayload(1, "123456", 1796731046.125).expiresAtMillis())
+        assertEquals(1796731046148L, PairingPayload(1, "123456", 1796731046148.0).expiresAtMillis())
+        assertEquals(Long.MIN_VALUE, PairingPayload(1, "123456", Double.POSITIVE_INFINITY).expiresAtMillis())
+        assertEquals(Long.MIN_VALUE, PairingPayload(1, "123456", Double.NaN).expiresAtMillis())
+    }
 
-        assertEquals(
-            """{"code":"123456","deviceSpkiSha256":null,"expiresAt":99,"machineId":null,"serial":null,"softwareSn":null,"tlsEnabled":false,"tlsSpkiSha256":null,"version":1}""",
-            PairingPayload(version = 1, code = "123456", expiresAt = 99L).canonicalJson(),
-        )
+    @Test
+    fun `recoverable server errors keep the session alive`() {
+        listOf("CONTROL_BUSY", "lease_busy", "LEASE_REQUIRED", "CONTROL_STOPPED", "STOPPED", "STOP_FAILED")
+            .forEach { assertTrue(ServerErrors.isRecoverable(it)) }
+        listOf(null, "AUTH_FAILED", "INVALID_TOKEN", "PROTOCOL_VERSION", "OTHER")
+            .forEach { assertTrue(!ServerErrors.isRecoverable(it)) }
     }
 
     @Test

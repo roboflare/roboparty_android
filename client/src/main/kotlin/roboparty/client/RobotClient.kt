@@ -16,7 +16,8 @@ class RobotClient(
     override suspend fun pairedRobot(): PairedRobot? = preferences.pairedRobot()
 
     override suspend fun pair(uri: String, host: String, port: Int): PairedRobot {
-        val payload = PairingUriParser.parse(uri)
+        val parsed = PairingUriParser.parse(uri)
+        val payload = parsed.payload
         val config = RobotConnectionConfig(host = host, port = port)
         val repository = PairingRepository(config, payload.tlsSpkiSha256.orEmpty())
         val identity = repository.fetchIdentity()
@@ -27,7 +28,7 @@ class RobotClient(
         if (TlsPinTrust.normalise(observedTlsPin) != TlsPinTrust.normalise(payload.tlsSpkiSha256.orEmpty())) {
             throw ProtocolException("pairing URI TLS pin does not match robot identity")
         }
-        if (!repository.verifyPairingSignature(payload, identity)) {
+        if (!repository.verifyPairingSignature(payload, identity, parsed.signedJson)) {
             throw AuthException("pairing URI signature is invalid", "INVALID_PAIRING")
         }
 

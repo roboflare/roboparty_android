@@ -136,7 +136,11 @@ object ServerEvents {
 data class PairingPayload(
     val version: Int,
     val code: String,
-    val expiresAt: Long,
+    /**
+     * Float epoch seconds: rp_server signs `time.time() + ttl`. Older fixtures used
+     * epoch milliseconds, which [expiresAtMillis] also accepts.
+     */
+    val expiresAt: Double,
     val tlsEnabled: Boolean = false,
     val tlsSpkiSha256: String? = null,
     val deviceSpkiSha256: String? = null,
@@ -146,19 +150,68 @@ data class PairingPayload(
     val signature: String? = null,
 )
 
-/** Server signs json.dumps(data, sort_keys=True, separators=(",", ":")). */
-fun PairingPayload.canonicalJson(): String {
-    fun stringOrNull(value: String?): JsonElement = value?.let(::JsonPrimitive) ?: JsonNull
-    val fields = listOf(
-        "code" to JsonPrimitive(code),
-        "deviceSpkiSha256" to stringOrNull(deviceSpkiSha256),
-        "expiresAt" to JsonPrimitive(expiresAt),
-        "machineId" to stringOrNull(machineId),
-        "serial" to stringOrNull(serial),
-        "softwareSn" to stringOrNull(softwareSn),
-        "tlsEnabled" to JsonPrimitive(tlsEnabled),
-        "tlsSpkiSha256" to stringOrNull(tlsSpkiSha256),
-        "version" to JsonPrimitive(version),
-    ).sortedBy { it.first }
-    return ProtocolJson.json.encodeToString(JsonObject(fields.toMap()))
+/** Anything below this is treated as seconds rather than milliseconds. */
+private const val EXPIRY_SECONDS_MAX = 100_000_000_000.0
+
+/** [PairingPayload.expiresAt] in epoch milliseconds; [Long.MIN_VALUE] when not a finite number. */
+fun PairingPayload.expiresAtMillis(): Long = when {
+    !expiresAt.isFinite() -> Long.MIN_VALUE
+    expiresAt < EXPIRY_SECONDS_MAX -> (expiresAt * 1000).toLong()
+    else -> expiresAt.toLong()
+}
+
+/** Exactly the fields rp_server signs, in `json.dumps(sort_keys=True)` order. */
+private val PAIRING_SIGNED_KEYS = listOf(
+    "code",
+    "deviceSpkiSha256",
+    "expiresAt",
+    "machineId",
+    "serial",
+    "softwareSn",
+    "tlsEnabled",
+    "tlsSpkiSha256",
+    "version",
+)
+
+/**
+ * Bytes the robot signed: `json.dumps(subset, sort_keys=True, separators=(",", ":"))`.
+ *
+ * Every literal is copied from the payload text instead of being rebuilt from a typed
+ * model: `expiresAt` arrives as a float such as `1796731046.1488352`, which Kotlin would
+ * re-encode as `1.7967310461488352E9`, and any such difference breaks the Ed25519 signature.
+ */
+fun canonicalPairingJson(payload: JsonObject): String =
+    PAIRING_SIGNED_KEYS.joinToString(",", "{", "}") { key ->
+        "\"$key\":" + signedLiteral(payload[key])
+    }
+
+private fun signedLiteral(element: JsonElement?): String = when {
+    // Python's data.get(key) yields None for both a missing key and an explicit null.
+    element == null || element is JsonNull -> "null"
+    element is JsonPrimitive ->
+        if (element.isString) pythonJsonString(element.content) else element.content
+    // The signed fields are scalars; anything else cannot match the server's bytes.
+    else -> "null"
+}
+
+/** Escaping rules of `json.dumps(..., ensure_ascii=True)`. */
+private fun pythonJsonString(value: String): String = buildString(value.length + 2) {
+    append('"')
+    for (character in value) {
+        when (character) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            else -> if (character < ' ' || character > '\u007f') {
+                append("\\u" + character.code.toString(16).padStart(4, '0'))
+            } else {
+                append(character)
+            }
+        }
+    }
+    append('"')
 }

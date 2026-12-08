@@ -208,7 +208,7 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :protocol:test
 
 # 2. 客户端与应用单测
-./gradlew :roboparty-client:test :app:testDebugUnitTest
+./gradlew :roboparty-client:testDebugUnitTest :app:testDebugUnitTest
 
 # 3. 针对进程内 mock rp_server 的端到端测试
 ./gradlew :roboparty-client:e2eTest
@@ -225,14 +225,16 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :app:installDebug
 ```
 
-覆盖率校验会让构建失败。`:protocol` 全指标强制 100%；`:roboparty-client` 对**所有 JVM 单测可达的类**强制行/方法/类 100%（587 行 / 109 方法 / 21 类），`:app` 按下表清单强制：
+覆盖率校验会让构建失败。`:protocol` 强制 100% 指令覆盖（规则未显式指定 counter，JaCoCo 默认按指令统计）。`:roboparty-client` 对 `client/build.gradle.kts` 里 **`include` 白名单**内的类强制行/方法/类 100%，即所有 JVM 单测可达的类。`:app` 采取相反策略：先 `include("**/*.class")`，再减去 `app/build.gradle.kts` 里的 **`exclude` 排除名单**。
 
-| 模块 | 纳入门禁的类 | 排除（需真机/模拟器） |
+| 模块 | 门禁定义方式 | 排除（需真机/模拟器） |
 |---|---|---|
-| `:roboparty-client` | `PairingUriParser`、`ChallengeAuth`、`RobotConnectionConfig`、`PairedRobot`、`TlsPinTrust`、`PinnedTrustManager`、`PairingRepository`、`RobotClient`、`RobotSession`、`OkHttpWssTransport`、`TokenCipher` | `SecureTokenStore`、`RobotPreferences`、`AndroidAppKeyProvider`，以及把它们接起来的 `RobotClient(context)` 工厂 |
-| `:app` | `MainViewModel`、`RenderThrottle`、`TelemetryExport`、`TelemetryFormatting` | 所有 Compose 界面与组件、`ui/theme`、`di`、`MainActivity`、Hilt 生成类 |
+| `:roboparty-client` | `include` 白名单：`PairingUriParser`、`ParsedPairing`、`ChallengeAuth`、`RobotConnectionConfig`、`PairedRobot`、`TlsPinTrust`、`PinnedTrustManager`、`PairingRepository`、`RobotClient`、`RobotSession`、`OkHttpWssTransport`、`TokenCipher`（另排除 `RobotSessionApi*` 与 `*DefaultImpls*`） | `SecureTokenStore`、`RobotPreferences`、`AndroidAppKeyProvider`，以及把它们接起来的 `RobotClient(context)` 工厂 |
+| `:app` | `include("**/*.class")` 减去 `exclude` 名单：所有 Compose 界面与组件、`ui/theme`、`di`、`MainActivity`、Hilt 生成类均被剔除 | — |
 
-被排除的适配层需要真机/模拟器，由 instrumentation 套件在可用时覆盖：
+类的准确清单与当前行/方法/类数量以构建脚本和 `build/reports/jacoco/` 为准，不要照抄本文。新增可 JVM 测试的客户端类必须加入 `include` 白名单，新增 Compose 文件必须加入 `exclude` 排除名单，否则门禁范围会悄悄变化。
+
+被排除的适配层需要真机/模拟器：`SecureTokenStore` 与 `RobotPreferences` 有 instrumentation 测试，`AndroidAppKeyProvider` 目前没有自动化覆盖：
 
 ```bash
 ./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
@@ -248,10 +250,10 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 
 ## 🧪 端到端测试
 
-`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 通道。十个用例驱动真实的客户端链路：
+`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个进程内 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 通道。套件共 10 个 `@Test` 方法，驱动真实的客户端链路：
 
 1. 通过固定 pin 的 TLS 完成配对：解析签名的 `roboparty://pair` URI、请求 `/identity`、验证 Ed25519 签名，并通过 `/pair/register` 注册 P-256 App 公钥；
-2. 跑完一次完整会话：challenge-response 鉴权（服务端验证 ECDSA 签名）、获取租约、发送控制帧与心跳、接收遥测、在租约被占用时返回 `CONTROL_BUSY`，并确认软件停止；
+2. 跑完一次完整会话：challenge-response 鉴权（服务端验证 ECDSA 签名）、获取租约、发送控制帧与心跳、接收遥测、在他人持有租约时收到 `CONTROL_BUSY` error 帧（会话必须保持可重试），并确认软件停止；
 3. 释放回执永远不能当作获取租约的凭证（`released` 只应答释放）；
 4. 使用 bearer token 连接时跳过 challenge 握手；
 5. 重新获取控制前必须先 `clearStop()`，且线上确实出现 `stop{status:"clear"}` 帧；
@@ -261,7 +263,9 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 9. 未注册的 App key 会被以 `AUTH_FAILED` 拒绝；
 10. 拒绝证书与 pin 不匹配、以及签发给其他机器人的配对载荷。
 
-整个套件是纯 JVM 测试——不需要模拟器、真机，除回环外不访问网络。用例标记为 `e2e`，默认 `testDebugUnitTest` 会排除，并已接入 `check`。
+> 这些用例背后的服务端是 `MockRobotServer`——测试代码手写的 `MockWebServer` + 自签证书 + JSON 帧，并非 `roboparty_rp_server` 的录制。用例全绿只证明客户端行为符合断言，**不证明真实服务端契约**；契约（URI 载荷形状、被签字节、租约/错误帧）必须对照 rp_server 本身核对。
+
+整个套件是纯 JVM 测试——不需要模拟器、真机，除回环外不访问网络。用例标记为 `e2e`，默认 `testDebugUnitTest` 会排除，并已接入 `check`。e2e 的执行数据**不进入** JaCoCo 门禁：门禁只读取 `testDebugUnitTest.exec`。
 
 <div align="right">
 
@@ -389,6 +393,17 @@ AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRob
 
 每次发布都会把 AAR 以 `roboparty-client-<version>.aar` 与 APK 一并发布，并附带 `SHA256SUMS.txt`，使用方无需自行构建即可下载。
 
+### 破坏性变更
+
+AAR 没有 Maven 坐标、没有 consumer ProGuard 规则，也不做混淆；使用方从 Release 资产取 `.aar`，升级时必须逐条核对下表：
+
+| 版本 | 变更 |
+|---|---|
+| 0.2.0 | `RobotClient` 主构造改为四参数 `(PairingStore, TokenStore, AppKeyProvider, transportFactory)`，`RobotClient(context)` 变成顶层工厂函数——源码兼容、二进制不兼容。`RobotSessionApi` 新增 `telemetryHistory` 与 `move(direction, speed)`，第三方实现必须同步更新。 |
+| 0.5.0 | `PairingPayload.expiresAt` 改为 `Double`（rp_server 签发的是 float 秒）。`PairingUriParser.parse` 返回 `ParsedPairing(payload, signedJson)`，不再是裸 payload。`PairingRepository.verifyPairingSignature` 增加第三个参数 `signedJson`，按该字节原文验签，绝不使用重新序列化的载荷。 |
+
+`FakeAppKeyProvider` 位于 `src/main`，因此会随 AAR 一起发布。
+
 <div align="right">
 
 [![][back-to-top]](#readme-top)
@@ -423,7 +438,7 @@ AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRob
 
 ### `lease/safety enforcement`
 
-`CONTROL_BUSY`、`CONTROL_STOPPED`、鉴权失败与协议版本失败都会映射为类型化异常，并转为用户可读提示。应用不会绕过它们。
+`CONTROL_BUSY`、`CONTROL_STOPPED`、鉴权失败与协议版本失败都会映射为类型化异常，并转为用户可读提示。应用不会绕过它们。可恢复的错误码——`CONTROL_BUSY`、`LEASE_BUSY`、`LEASE_REQUIRED`、`CONTROL_STOPPED`、`STOP_FAILED`——不会报废会话：抢占失败会把相位回滚到 `IDLE` 以便重试；`ERROR` 只保留给传输、鉴权与协议版本层面的故障。
 
 <div align="right">
 

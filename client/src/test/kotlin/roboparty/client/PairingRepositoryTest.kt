@@ -31,7 +31,7 @@ class PairingRepositoryTest {
             val identity = repository.fetchIdentity()
             assertEquals(robot.pinHex, identity.tlsSpkiSha256)
             assertEquals(2, identity.protocolVersionInt)
-            assertTrue(repository.verifyPairingSignature(payload, identity))
+            assertTrue(repository.verifyPairingSignature(payload, identity, robot.signedJsonFor(payload)))
 
             val result = repository.register(payload, appKey)
             assertTrue(result.ok)
@@ -103,20 +103,48 @@ class PairingRepositoryTest {
             val repository = PairingRepository(RobotConnectionConfig("localhost", robot.port), robot.pinHex)
             val identity = repository.fetchIdentity()
             val payload = robot.signedPairingPayload()
-            assertTrue(repository.verifyPairingSignature(payload, identity))
+            val signedJson = robot.signedJsonFor(payload)
+            assertTrue(repository.verifyPairingSignature(payload, identity, signedJson))
 
-            assertFalse(repository.verifyPairingSignature(payload.copy(signature = null), identity))
-            assertFalse(repository.verifyPairingSignature(payload, identity.copy(devicePublicKey = null)))
+            assertFalse(repository.verifyPairingSignature(payload.copy(signature = null), identity, signedJson))
+            assertFalse(repository.verifyPairingSignature(payload, identity.copy(devicePublicKey = null), signedJson))
             assertFalse(
-                repository.verifyPairingSignature(payload, identity.copy(devicePublicKey = "!!!not-base64"))
+                repository.verifyPairingSignature(
+                    payload,
+                    identity.copy(devicePublicKey = "!!!not-base64"),
+                    signedJson,
+                )
             )
             // Different pin length and equal length with different bytes.
-            assertFalse(repository.verifyPairingSignature(payload.copy(deviceSpkiSha256 = "00"), identity))
+            assertFalse(repository.verifyPairingSignature(payload.copy(deviceSpkiSha256 = "00"), identity, signedJson))
             assertFalse(
-                repository.verifyPairingSignature(payload.copy(deviceSpkiSha256 = "0".repeat(64)), identity)
+                repository.verifyPairingSignature(
+                    payload.copy(deviceSpkiSha256 = "0".repeat(64)),
+                    identity,
+                    signedJson,
+                )
             )
             // Matching pin but a signature that is not valid Ed25519 material.
-            assertFalse(repository.verifyPairingSignature(payload.copy(signature = "AAAA"), identity))
+            assertFalse(repository.verifyPairingSignature(payload.copy(signature = "AAAA"), identity, signedJson))
+        }
+    }
+
+    @Test
+    fun `signature verification rejects a reformatted expiresAt`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            val repository = PairingRepository(RobotConnectionConfig("localhost", robot.port), robot.pinHex)
+            val identity = repository.fetchIdentity()
+            val payload = robot.signedPairingPayload()
+            val signedJson = robot.signedJsonFor(payload)
+            assertTrue(repository.verifyPairingSignature(payload, identity, signedJson))
+
+            // rp_server signs the float literal, so re-encoding the payload as whole seconds
+            // (what a typed rebuild does) must not verify.
+            val literal = java.math.BigDecimal(payload.expiresAt.toString()).toPlainString()
+            val truncated = signedJson.replace("\"expiresAt\":$literal", "\"expiresAt\":${payload.expiresAt.toLong()}")
+            assertTrue(truncated != signedJson)
+            assertFalse(repository.verifyPairingSignature(payload, identity, truncated))
         }
     }
 

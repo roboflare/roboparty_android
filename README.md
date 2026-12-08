@@ -208,7 +208,7 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :protocol:test
 
 # 2. client and app unit tests
-./gradlew :roboparty-client:test :app:testDebugUnitTest
+./gradlew :roboparty-client:testDebugUnitTest :app:testDebugUnitTest
 
 # 3. end-to-end tests against an in-process mock rp_server
 ./gradlew :roboparty-client:e2eTest
@@ -225,14 +225,16 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :app:installDebug
 ```
 
-Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` enforces 100% line, method and class coverage over **every class a plain JVM test can reach** (587 lines / 109 methods / 21 classes), and `:app` over the include list below:
+Coverage gates fail the build. `:protocol` enforces 100% instruction coverage (its rule names no counter, and JaCoCo defaults to instructions). `:roboparty-client` enforces 100% line, method and class coverage over the **`include` allow-list** in `client/build.gradle.kts`, i.e. the classes a plain JVM test can reach. `:app` is the opposite: it takes `include("**/*.class")` and subtracts the **`exclude` list** in `app/build.gradle.kts`.
 
-| Module | Gated classes | Excluded (needs a device) |
+| Module | Gated by | Excluded (needs a device) |
 |---|---|---|
-| `:roboparty-client` | `PairingUriParser`, `ChallengeAuth`, `RobotConnectionConfig`, `PairedRobot`, `TlsPinTrust`, `PinnedTrustManager`, `PairingRepository`, `RobotClient`, `RobotSession`, `OkHttpWssTransport`, `TokenCipher` | `SecureTokenStore`, `RobotPreferences`, `AndroidAppKeyProvider`, and the `RobotClient(context)` factory that wires them |
-| `:app` | `MainViewModel`, `RenderThrottle`, `TelemetryExport`, `TelemetryFormatting` | every Compose screen/component, `ui/theme`, `di`, `MainActivity`, generated Hilt classes |
+| `:roboparty-client` | `include` allow-list: `PairingUriParser`, `ParsedPairing`, `ChallengeAuth`, `RobotConnectionConfig`, `PairedRobot`, `TlsPinTrust`, `PinnedTrustManager`, `PairingRepository`, `RobotClient`, `RobotSession`, `OkHttpWssTransport`, `TokenCipher` (with `RobotSessionApi*` and `*DefaultImpls*` excluded) | `SecureTokenStore`, `RobotPreferences`, `AndroidAppKeyProvider`, and the `RobotClient(context)` factory that wires them |
+| `:app` | `include("**/*.class")` minus the `exclude` list, which drops every Compose screen/component, `ui/theme`, `di`, `MainActivity` and generated Hilt classes | — |
 
-The excluded adapters need a device; the instrumentation suite covers them when an emulator is available:
+The exact class lists and the current line/method/class counts live in the build scripts and in `build/reports/jacoco/`; read them there instead of trusting a copy here. A new JVM-testable client class must be added to the `include` list and a new Compose file to the `exclude` list, otherwise the gate silently changes scope.
+
+The excluded adapters need a device. `SecureTokenStore` and `RobotPreferences` have instrumentation tests; `AndroidAppKeyProvider` has none yet:
 
 ```bash
 ./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
@@ -248,10 +250,10 @@ The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. And
 
 ## 🧪 End-to-end tests
 
-`:roboparty-client:e2eTest` boots a mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus the JSON `/ws-json` channel. Ten cases drive the production client end to end:
+`:roboparty-client:e2eTest` boots an in-process mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus the JSON `/ws-json` channel. The suite has 10 `@Test` methods that drive the production client:
 
 1. pair over pinned TLS: decode the signed `roboparty://pair` URI, fetch `/identity`, verify the Ed25519 signature, and register the P-256 app key through `/pair/register`;
-2. run a full session: challenge-response auth (server-verified ECDSA), lease, control frames, heartbeats, telemetry, `CONTROL_BUSY` for a busy lease, and a software stop;
+2. run a full session: challenge-response auth (server-verified ECDSA), lease, control frames, heartbeats, telemetry, a `CONTROL_BUSY` error frame while another operator holds the lease (the session must stay retryable), and a software stop;
 3. never reuse a release receipt as an acquire grant (`released` only ever answers a release);
 4. skip the challenge handshake when connecting with a bearer token;
 5. require `clearStop()` — plus the `stop{status:"clear"}` frame on the wire — before control can be re-acquired;
@@ -261,7 +263,9 @@ The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. And
 9. refuse an unregistered app key with `AUTH_FAILED`;
 10. reject a certificate that does not match the pin and payloads signed for another robot.
 
-The suite is pure JVM — no emulator, robot, or network access beyond loopback. Tests are tagged `e2e`, excluded from `testDebugUnitTest`, and wired into `check`.
+> The server behind these cases is `MockRobotServer` — hand-written test code (`MockWebServer` + a self-signed certificate + JSON frames built in the test). It is not a recording of `roboparty_rp_server`. A green run proves the client behaves as the assertions say; it does **not** prove the real server contract, so contract changes must be checked against rp_server itself (URI payload shape, signature bytes, lease/error frames).
+
+The suite is pure JVM — no emulator, robot, or network access beyond loopback. Tests are tagged `e2e`, excluded from `testDebugUnitTest`, and wired into `check`. e2e execution data is **not** part of the JaCoCo gates: those read only `testDebugUnitTest.exec`.
 
 <div align="right">
 
@@ -389,6 +393,17 @@ The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedR
 
 Every release publishes the AAR as `roboparty-client-<version>.aar` next to the APK, together with `SHA256SUMS.txt`, so consumers have a download channel instead of building it themselves.
 
+### Breaking changes
+
+The AAR has no Maven coordinates, no consumer ProGuard rules and is not obfuscated, so consumers take the `.aar` from the release assets and must re-read this list on upgrade:
+
+| Version | Change |
+|---|---|
+| 0.2.0 | `RobotClient`'s constructor became the four-argument `(PairingStore, TokenStore, AppKeyProvider, transportFactory)` form, and `RobotClient(context)` became a top-level factory function — source-compatible, binary-incompatible. `RobotSessionApi` gained `telemetryHistory` and `move(direction, speed)`, so any third-party implementation must be updated. |
+| 0.5.0 | `PairingPayload.expiresAt` is a `Double` (rp_server signs float seconds). `PairingUriParser.parse` returns `ParsedPairing(payload, signedJson)` instead of a bare payload. `PairingRepository.verifyPairingSignature` takes the canonical `signedJson` as a third argument and verifies those bytes verbatim, never a re-encoded payload. |
+
+`FakeAppKeyProvider` lives in `src/main` and therefore ships inside the AAR.
+
 <div align="right">
 
 [![][back-to-top]](#readme-top)
@@ -423,7 +438,7 @@ Every control frame crosses one ownership boundary: `RobotSession` must hold a l
 
 ### `lease/safety enforcement`
 
-`CONTROL_BUSY`, `CONTROL_STOPPED`, auth failures and protocol-version failures are surfaced as typed exceptions and mapped to user-readable messages. The app never bypasses them.
+`CONTROL_BUSY`, `CONTROL_STOPPED`, auth failures and protocol-version failures are surfaced as typed exceptions and mapped to user-readable messages. The app never bypasses them. Recoverable codes — `CONTROL_BUSY`, `LEASE_BUSY`, `LEASE_REQUIRED`, `CONTROL_STOPPED`, `STOP_FAILED` — leave the session usable: a contended acquire rolls the phase back to `IDLE` so it can be retried, while `ERROR` is reserved for transport, authentication and protocol-version failures.
 
 <div align="right">
 

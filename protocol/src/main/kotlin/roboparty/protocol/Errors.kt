@@ -34,4 +34,22 @@ object ServerErrors {
         "STOPPED", "CONTROL_STOPPED" -> StoppedException("clear the software stop latch before acquiring control")
         else -> null
     }
+
+    /**
+     * Codes that mean "this command could not run", never "the session is broken".
+     *
+     * A robot answering `CONTROL_BUSY` is an everyday race, so the session must stay usable;
+     * only transport, authentication and protocol-version failures are terminal.
+     */
+    fun isRecoverable(code: String?): Boolean =
+        code != null && code.uppercase() in RECOVERABLE_ERROR_CODES
+
+    private val RECOVERABLE_ERROR_CODES = setOf(
+        "CONTROL_BUSY",
+        "LEASE_BUSY",
+        "LEASE_REQUIRED",
+        "CONTROL_STOPPED",
+        "STOPPED",
+        "STOP_FAILED",
+    )
 }

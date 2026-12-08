@@ -393,6 +393,52 @@ class RobotSessionTest {
     }
 
     @Test
+    fun `control busy error keeps the session retryable`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+
+        // rp_server answers a contended acquire with an error frame, not a lease{status:busy}.
+        val busyJob = detached { session.acquire() }
+        testScheduler.runCurrent()
+        transport.emit(ServerEvent.ErrorServerEvent(ErrorEvent("CONTROL_BUSY", "another session owns control")))
+        testScheduler.runCurrent()
+
+        assertIs<LeaseBusyException>(assertFailsWith<Throwable> { busyJob.await() })
+        assertEquals(SessionPhase.IDLE, session.state.value.phase)
+        assertTrue(!session.state.value.leased)
+        assertTrue(session.lastError.value.orEmpty().startsWith("CONTROL_BUSY"))
+
+        acquireLease(session, transport, testScheduler)
+        assertEquals(SessionPhase.LEASED, session.state.value.phase)
+        assertNull(session.lastError.value)
+        session.close()
+    }
+
+    @Test
+    fun `control stopped error moves the session to stopped`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+        acquireLease(session, transport, testScheduler)
+
+        transport.emit(ServerEvent.ErrorServerEvent(ErrorEvent("CONTROL_STOPPED", "software stop")))
+        testScheduler.runCurrent()
+
+        assertEquals(SessionPhase.STOPPED, session.state.value.phase)
+        assertTrue(!session.state.value.leased)
+
+        val clearJob = launch { session.clearStop() }
+        testScheduler.runCurrent()
+        transport.emit(ServerEvent.StopEvent(StopAck(status = "cleared")))
+        testScheduler.runCurrent()
+        clearJob.join()
+        assertEquals(SessionPhase.IDLE, session.state.value.phase)
+        assertNull(session.lastError.value)
+        session.close()
+    }
+
+    @Test
     fun `lease and telemetry events update session state`() = runTest {
         val transport = FakeTransport()
         val session = newSession(testScheduler, transport)

@@ -14,7 +14,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import roboparty.protocol.IdentityResponse
 import roboparty.protocol.PairingPayload
 import roboparty.protocol.ProtocolJson
-import roboparty.protocol.canonicalJson
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -80,7 +79,15 @@ class PairingRepository(
         }
     }
 
-    fun verifyPairingSignature(payload: PairingPayload, identity: IdentityResponse): Boolean {
+    /**
+     * [signedJson] must be the canonical bytes from the pairing URI, not a re-encoded
+     * payload: rp_server signs float `expiresAt`, so reformatting breaks the signature.
+     */
+    fun verifyPairingSignature(
+        payload: PairingPayload,
+        identity: IdentityResponse,
+        signedJson: String,
+    ): Boolean {
         val signature = payload.signature ?: return false
         val publicKeyBase64 = identity.devicePublicKey ?: return false
         val der = runCatching { Base64.getDecoder().decode(publicKeyBase64) }.getOrNull() ?: return false
@@ -94,7 +101,7 @@ class PairingRepository(
                 .generatePublic(X509EncodedKeySpec(der))
             val verifier = Signature.getInstance("Ed25519")
             verifier.initVerify(publicKey)
-            verifier.update(payload.canonicalJson().toByteArray(Charsets.UTF_8))
+            verifier.update(signedJson.toByteArray(Charsets.UTF_8))
             verifier.verify(Base64.getDecoder().decode(signature))
         } catch (_: Exception) {
             false

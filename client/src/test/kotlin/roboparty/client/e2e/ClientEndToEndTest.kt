@@ -41,7 +41,8 @@ class ClientEndToEndTest {
             withTimeout(30_000) {
                 val config = RobotConnectionConfig(host = "localhost", port = robot.port)
 
-                val payload = PairingUriParser.parse(robot.pairingUri(robot.signedPairingPayload()))
+                val parsed = PairingUriParser.parse(robot.pairingUri(robot.signedPairingPayload()))
+                val payload = parsed.payload
                 assertEquals("E2E123", payload.code)
 
                 val repository = PairingRepository(config, robot.pinHex)
@@ -51,7 +52,8 @@ class ClientEndToEndTest {
                     TlsPinTrust.normalise(identity.tlsSpkiSha256!!),
                 )
                 assertEquals(2, identity.protocolVersionInt)
-                assertTrue(repository.verifyPairingSignature(payload, identity))
+                assertEquals(robot.signedJsonFor(payload), parsed.signedJson)
+                assertTrue(repository.verifyPairingSignature(payload, identity, parsed.signedJson))
 
                 val registration = repository.register(payload, appKey)
                 assertTrue(registration.ok)
@@ -93,14 +95,15 @@ class ClientEndToEndTest {
                     val neutral = robot.frames("control").last()
                     assertEquals(0.0, neutral["left_stick_x"]!!.jsonPrimitive.content.toDouble(), 0.001)
 
-                    // Another operator owns the robot now: the client must report CONTROL_BUSY
-                    // instead of reusing the previous release receipt as an acquire grant.
-                    robot.leaseStatus = "busy"
+                    // Another operator owns the robot now: rp_server answers with an
+                    // error{CONTROL_BUSY} frame, which must not brick the session.
+                    robot.leaseErrorCode = "CONTROL_BUSY"
                     val busy = runCatching { session.acquire() }.exceptionOrNull()
                     assertIs<LeaseBusyException>(busy)
-                    assertEquals(SessionPhase.LEASE_PENDING, session.state.value.phase)
+                    assertEquals(SessionPhase.IDLE, session.state.value.phase)
+                    assertTrue(session.lastError.value.orEmpty().startsWith("CONTROL_BUSY"))
 
-                    robot.leaseStatus = "acquired"
+                    robot.leaseErrorCode = null
                     session.acquire()
                     assertEquals(SessionPhase.LEASED, session.state.value.phase)
                     val ack = session.requestStop()
@@ -189,14 +192,21 @@ class ClientEndToEndTest {
         MockRobotServer(appKey).use { robot ->
             withTimeout(30_000) {
                 val config = RobotConnectionConfig(host = "localhost", port = robot.port)
-                val payload = PairingUriParser.parse(robot.pairingUri(robot.signedPairingPayload()))
+                val parsed = PairingUriParser.parse(robot.pairingUri(robot.signedPairingPayload()))
+                val payload = parsed.payload
                 val repository = PairingRepository(config, robot.pinHex)
                 val identity = repository.fetchIdentity()
 
-                assertTrue(repository.verifyPairingSignature(payload, identity))
-                assertTrue(!repository.verifyPairingSignature(payload.copy(signature = null), identity))
+                assertTrue(repository.verifyPairingSignature(payload, identity, parsed.signedJson))
                 assertTrue(
-                    !repository.verifyPairingSignature(payload.copy(deviceSpkiSha256 = "00".repeat(32)), identity),
+                    !repository.verifyPairingSignature(payload.copy(signature = null), identity, parsed.signedJson),
+                )
+                assertTrue(
+                    !repository.verifyPairingSignature(
+                        payload.copy(deviceSpkiSha256 = "00".repeat(32)),
+                        identity,
+                        parsed.signedJson,
+                    ),
                 )
             }
         }

@@ -1,8 +1,10 @@
 package roboparty.client.e2e
 
 import kotlinx.coroutines.delay
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -21,9 +23,10 @@ import okhttp3.tls.HeldCertificate
 import roboparty.client.AppKeyProvider
 import roboparty.protocol.PairingPayload
 import roboparty.protocol.ProtocolJson
-import roboparty.protocol.canonicalJson
+import roboparty.protocol.canonicalPairingJson
 import java.io.Closeable
 import java.io.IOException
+import java.math.BigDecimal
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -58,6 +61,13 @@ class MockRobotServer(
 
     @Volatile
     var leaseStatus = "acquired"
+
+    /**
+     * When set, `lease.acquire` is answered with the `error` frame rp_server emits
+     * (`{"type":"error","code":"CONTROL_BUSY",...}`) instead of a `lease` frame.
+     */
+    @Volatile
+    var leaseErrorCode: String? = null
 
     /** Lease TTL advertised on acquire; the client derives its heartbeat interval from it. */
     @Volatile
@@ -120,7 +130,8 @@ class MockRobotServer(
         val unsigned = PairingPayload(
             version = 1,
             code = code,
-            expiresAt = System.currentTimeMillis() / 1000 + expiresInSeconds,
+            // rp_server signs `time.time() + ttl`, i.e. float seconds, not a whole integer.
+            expiresAt = System.currentTimeMillis() / 1000.0 + expiresInSeconds,
             tlsEnabled = true,
             tlsSpkiSha256 = "sha256:$pinHex",
             deviceSpkiSha256 = devicePinHex,
@@ -130,15 +141,34 @@ class MockRobotServer(
         )
         val signer = Signature.getInstance("Ed25519")
         signer.initSign(deviceKeyPair.private)
-        signer.update(unsigned.canonicalJson().toByteArray(Charsets.UTF_8))
+        signer.update(signedJsonFor(unsigned).toByteArray(Charsets.UTF_8))
         return unsigned.copy(signature = Base64.getEncoder().encodeToString(signer.sign()))
     }
 
     fun pairingUri(payload: PairingPayload): String {
-        val json = ProtocolJson.json.encodeToString(PairingPayload.serializer(), payload)
+        val json = pairingPayloadJson(payload).toString()
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(Charsets.UTF_8))
         return "roboparty://pair?data=$encoded"
+    }
+
+    /** The canonical bytes the robot signs for [payload], i.e. what verification must consume. */
+    fun signedJsonFor(payload: PairingPayload): String =
+        canonicalPairingJson(pairingPayloadJson(payload))
+
+    /** Mirrors rp_server's `json.dumps` output: float `expiresAt` written in plain decimal. */
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun pairingPayloadJson(payload: PairingPayload): JsonObject = buildJsonObject {
+        put("version", payload.version)
+        put("code", payload.code)
+        put("expiresAt", JsonUnquotedLiteral(BigDecimal(payload.expiresAt.toString()).toPlainString()))
+        put("tlsEnabled", payload.tlsEnabled)
+        payload.tlsSpkiSha256?.let { put("tlsSpkiSha256", it) }
+        payload.deviceSpkiSha256?.let { put("deviceSpkiSha256", it) }
+        payload.softwareSn?.let { put("softwareSn", it) }
+        payload.serial?.let { put("serial", it) }
+        payload.machineId?.let { put("machineId", it) }
+        payload.signature?.let { put("signature", it) }
     }
 
     fun frames(type: String): List<JsonObject> = received.filter { it.typeOrNull() == type }
@@ -273,7 +303,14 @@ class MockRobotServer(
                     if (ok) pushTelemetry(webSocket)
                 }
 
-                "lease.acquire" -> webSocket.send(leaseResponse(leaseStatus, ttlMs = leaseTtlMs))
+                "lease.acquire" -> {
+                    val errorCode = leaseErrorCode
+                    if (errorCode != null) {
+                        webSocket.send(errorFrame(errorCode, "another session owns control"))
+                    } else {
+                        webSocket.send(leaseResponse(leaseStatus, ttlMs = leaseTtlMs))
+                    }
+                }
                 "lease.release" -> webSocket.send(leaseResponse("released"))
                 "heartbeat" -> webSocket.send(leaseResponse("heartbeat"))
                 "stop" -> webSocket.send(stopAck(frame["request_id"]?.jsonPrimitive?.contentOrNull))
@@ -306,6 +343,12 @@ class MockRobotServer(
         put("status", status)
         if (ttlMs != null) put("ttl_ms", ttlMs)
         inputTimeoutMs?.let { put("input_timeout_ms", it) }
+    }.toString()
+
+    private fun errorFrame(code: String, message: String): String = buildJsonObject {
+        put("type", "error")
+        put("code", code)
+        put("message", message)
     }.toString()
 
     private fun stopAck(requestId: String?): String = buildJsonObject {

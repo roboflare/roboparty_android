@@ -79,6 +79,7 @@ val coverageClasses = files(
         // Android wiring need a device and live in androidTest instead.
         include(
             "**/PairingUriParser*",
+            "**/ParsedPairing*",
             "**/ChallengeAuth*",
             "**/RobotConnectionConfig*",
             "**/PairedRobot*",

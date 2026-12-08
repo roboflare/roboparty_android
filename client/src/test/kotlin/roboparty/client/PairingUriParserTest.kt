@@ -1,5 +1,6 @@
 package roboparty.client
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import roboparty.protocol.Challenge
@@ -17,7 +18,7 @@ import kotlin.test.assertTrue
 private fun pairingPayload(
     version: Int = 1,
     code: String = "123456",
-    expiresAt: Long = System.currentTimeMillis() / 1000 + 300,
+    expiresAt: Double = System.currentTimeMillis() / 1000.0 + 300,
     tlsEnabled: Boolean = true,
     tlsSpkiSha256: String? = "aa".repeat(32),
     deviceSpkiSha256: String? = "bb".repeat(32),
@@ -44,6 +45,12 @@ private fun pairingUri(payload: PairingPayload, scheme: String = "roboparty://pa
     return "$scheme?x=1&data=$data&y=2"
 }
 
+private fun pairingUriFor(json: String, scheme: String = "roboparty://pair"): String {
+    val data = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(json.toByteArray(Charsets.UTF_8))
+    return "$scheme?data=$data"
+}
+
 class PairingUriParserTest {
 
     @Test
@@ -52,22 +59,37 @@ class PairingUriParserTest {
 
         val parsed = PairingUriParser.parse(pairingUri(payload))
 
-        assertEquals(payload.version, parsed.version)
-        assertEquals(payload.code, parsed.code)
-        assertEquals(payload.expiresAt, parsed.expiresAt)
-        assertEquals(payload.tlsEnabled, parsed.tlsEnabled)
-        assertEquals(payload.tlsSpkiSha256, parsed.tlsSpkiSha256)
-        assertEquals(payload.deviceSpkiSha256, parsed.deviceSpkiSha256)
-        assertEquals(payload.softwareSn, parsed.softwareSn)
-        assertEquals(payload.serial, parsed.serial)
-        assertEquals(payload.machineId, parsed.machineId)
-        assertEquals(payload.signature, parsed.signature)
+        assertEquals(payload.version, parsed.payload.version)
+        assertEquals(payload.code, parsed.payload.code)
+        assertEquals(payload.expiresAt, parsed.payload.expiresAt)
+        assertEquals(payload.tlsEnabled, parsed.payload.tlsEnabled)
+        assertEquals(payload.tlsSpkiSha256, parsed.payload.tlsSpkiSha256)
+        assertEquals(payload.deviceSpkiSha256, parsed.payload.deviceSpkiSha256)
+        assertEquals(payload.softwareSn, parsed.payload.softwareSn)
+        assertEquals(payload.serial, parsed.payload.serial)
+        assertEquals(payload.machineId, parsed.payload.machineId)
+        assertEquals(payload.signature, parsed.payload.signature)
+        assertTrue(parsed.signedJson.startsWith("""{"code":"123456","""))
+    }
+
+    @Test
+    fun `parses the float expiresAt rp_server emits`() {
+        // Copied from a real /pair/code payload: expiresAt is time.time() + ttl.
+        val json = """{"version":1,"code":"303059","expiresAt":4102444800.123456,"tlsEnabled":true,"tlsSpkiSha256":"tls-pin","deviceSpkiSha256":"device-pin","softwareSn":"sn","serial":"serial","machineId":"machine","signature":"vIOCRdbU"}"""
+
+        val parsed = PairingUriParser.parse(pairingUriFor(json))
+
+        assertEquals(4102444800.123456, parsed.payload.expiresAt)
+        assertEquals("303059", parsed.payload.code)
+        // The signed bytes keep the literal fraction; re-encoding would yield `4.1E9`.
+        assertTrue(parsed.signedJson.contains(""""expiresAt":4102444800.123456,"""))
+        assertTrue(!parsed.signedJson.contains("E9"))
     }
 
     @Test
     fun `accepts upper case scheme and data among query params`() {
         val parsed = PairingUriParser.parse(pairingUri(pairingPayload(), "ROBOPARTY://PAIR"))
-        assertEquals("123456", parsed.code)
+        assertEquals("123456", parsed.payload.code)
     }
 
     @Test
@@ -98,7 +120,7 @@ class PairingUriParserTest {
         val checks = listOf(
             pairingPayload(version = 2) to "unsupported pairing payload version: 2",
             pairingPayload(code = "12345") to "invalid pairing code",
-            pairingPayload(expiresAt = System.currentTimeMillis() / 1000 - 1) to "pairing URI expired",
+            pairingPayload(expiresAt = System.currentTimeMillis() / 1000.0 - 1) to "pairing URI expired",
             pairingPayload(tlsEnabled = false) to "v2 clients require TLS-enabled pairing",
             pairingPayload(tlsSpkiSha256 = "  ") to "pairing URI has no TLS SPKI pin",
             pairingPayload(tlsSpkiSha256 = null) to "pairing URI has no TLS SPKI pin",
@@ -109,6 +131,16 @@ class PairingUriParserTest {
             assertEquals(message, assertFailsWith<IllegalArgumentException> {
                 PairingUriParser.parse(pairingUri(payload))
             }.message)
+        }
+
+        // A JSON literal such as 1e400 decodes to infinity, which the decoder itself refuses
+        // (`ProtocolJson` does not allow special floating-point values).
+        assertFailsWith<SerializationException> {
+            PairingUriParser.parse(
+                pairingUriFor(
+                    """{"version":1,"code":"123456","expiresAt":1e400,"tlsEnabled":true,"tlsSpkiSha256":"aa","deviceSpkiSha256":"bb"}"""
+                )
+            )
         }
     }
 
