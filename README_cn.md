@@ -57,7 +57,7 @@
 
 - 📱 **原生 Kotlin 客户端** — 全新 Kotlin 实现，使用 Jetpack Compose、协程与 `StateFlow`；Android 模块使用 AGP 9 内置 Kotlin。
 - 🔏 **Fail-closed 安全** — 配对 URI 签名验证、TLS SPKI pin、Keystore 中的 P-256 App 密钥、challenge-response 鉴权，且不允许明文控制。
-- 🎮 **租约控制** — 租约 TTL 与输入新鲜度取自服务端 `lease` 帧（默认 3000ms / 500ms）；心跳间隔由 TTL 推导，输入循环由新鲜度窗口推导。
+- 🎮 **租约控制** — 租约 TTL 与输入新鲜度取自服务端 `lease` 帧（默认 `3000ms` / `500ms`）；心跳间隔由 TTL 推导，输入循环由新鲜度窗口推导。
 - 🕹 **完整 JSON 控制面** — 虚拟摇杆、`move` 方向指令、LT/RT 偏航、方向键、A/B/X/Y/LB/RB、`X → A → B` 使能序列、软件停止与清除。
 - 🧠 **实时遥测** — `RobotSession` 保留每类最新一帧，并维护每类 300 帧的有界历史；UI 以约 10Hz 渲染，且可把历史导出为 JSON Lines。
 - 🧭 **本地租约状态** — 阶段、租约状态、TTL 与输入超时都会展示，对应 `roboparty_cli lease status`。
@@ -90,13 +90,13 @@
 
 这是权威 `roboparty_rp_server` v2 契约之上的薄原生客户端：Compose 负责状态呈现，`RobotClient` 负责配对与凭据，`RobotSession` 负责租约生命周期，`protocol` + `OkHttpWssTransport` 负责分帧。
 
-### Tech stack
+### 技术栈
 
 ![roboparty_android 架构](./arch_cn.png)
 
 图中展示了客户端分层：Compose UI、`MainViewModel`、`RobotClient`、可复用 AAR 与纯 Kotlin 协议模块，再到 WSS 传输与 rp_server。Android 库是唯一与机器人通信的组件；UI 代码不构造原始帧，也不直接处理 TLS token。
 
-### Data flow
+### 数据流
 
 ![roboparty_android 数据流](./dataflow_cn.png)
 
@@ -178,7 +178,7 @@ rp-server-pair code
 | **Connect** | 打开 `wss://<host>:9000/ws-json` 并完成鉴权；拒绝 `protocolVersion < 2`。 |
 | **Acquire control** | 发送 `{"type":"lease.acquire"}`，且只接受 `acquired` 回执；`released`/`expired` 帧绝不会被当作授权。 |
 | **Joystick** | 写 `left_stick_x/y` 并清零右摇杆；右摇杆居中时 rp_server 会镜像到 `AXIS_RX/RY`。 |
-| **方向指令** | 对齐 CLI `move` 语义：写 `right_stick_x/y`（前进为 `-y`，右移为 `+x`）并清零摇杆轴，之后保持直到改变或点停。 |
+| **方向指令** | 对齐 CLI `move` 语义：写 `right_stick_x/y`（前进为 `-y`，右移为 `+x`）并清零摇杆轴，之后保持直到改变或停止。 |
 | **LT / RT** | 发送 `[-1, 0]` 范围的模拟偏航轴，网关也接受按钮位。 |
 | **方向键 / 按钮** | 发送 `dpad_*` 与 `btn_*` 布尔值；不暴露 JSON 不支持的按钮。 |
 | **Enable X-A-B** | 依次按下 X、A、B 各 100ms，间隔 150ms，与 CLI 一致。 |
@@ -285,9 +285,9 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 
 ## 🐋 会话运行时
 
-`RobotSession` 在整个控制会话中持有一个 WebSocket。它通过 `StateFlow` 暴露 `state`、`telemetry`、`telemetryHistory` 与 `lastError`，并运行三个协作 job：
+`RobotSession` 在整个控制会话中持有一个 WebSocket。它通过 `StateFlow` 暴露 `state`、`telemetry`、`telemetryHistory` 与 `lastError`，并运行三个协作任务：
 
-| Job | 间隔 | 职责 |
+| 任务 | 间隔 | 职责 |
 |---|---|---|
 | inbound | 事件驱动 | 解码服务端事件、更新状态/遥测并唤醒响应等待者。 |
 | heartbeat | `ttl / 3`（默认 3000ms 时为 1s） | 续期服务端通告的租约 TTL。 |

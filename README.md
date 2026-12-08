@@ -225,7 +225,7 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :app:installDebug
 ```
 
-Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` enforces 100% line, method and class coverage over every class a plain JVM test can reach (587 lines / 109 methods / 21 classes), and `:app` over the include list below:
+Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` enforces 100% line, method and class coverage over **every class a plain JVM test can reach** (587 lines / 109 methods / 21 classes), and `:app` over the include list below:
 
 | Module | Gated classes | Excluded (needs a device) |
 |---|---|---|
@@ -285,7 +285,7 @@ The suite is pure JVM — no emulator, robot, or network access beyond loopback.
 
 ## 🐋 Session runtime
 
-`RobotSession` owns one WebSocket for the whole control session. It exposes `state`, `telemetry` and `lastError` as `StateFlow`s and runs three cooperative jobs:
+`RobotSession` owns one WebSocket for the whole control session. It exposes `state`, `telemetry`, `telemetryHistory` and `lastError` as `StateFlow`s and runs three cooperative jobs:
 
 | Job | Interval | Responsibility |
 |---|---|---|
