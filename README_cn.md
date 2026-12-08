@@ -248,13 +248,18 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 
 ## 🧪 端到端测试
 
-`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 通道。用例驱动真实的客户端链路：
+`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 通道。十个用例驱动真实的客户端链路：
 
-1. 解析签名的 `roboparty://pair?data=...` URI，并通过固定 pin 的 TLS 请求 `/identity`；
-2. 验证 Ed25519 配对签名，并通过 `/pair/register` 注册 P-256 App 公钥；
-3. 走 challenge-response 鉴权（服务端验证 ECDSA 签名）并获取租约；
-4. 持续发送控制帧与心跳、接收遥测，并确认软件停止；
-5. 拒绝证书与 pin 不匹配、以及签发给其他机器人的配对载荷。
+1. 通过固定 pin 的 TLS 完成配对：解析签名的 `roboparty://pair` URI、请求 `/identity`、验证 Ed25519 签名，并通过 `/pair/register` 注册 P-256 App 公钥；
+2. 跑完一次完整会话：challenge-response 鉴权（服务端验证 ECDSA 签名）、获取租约、发送控制帧与心跳、接收遥测、在租约被占用时返回 `CONTROL_BUSY`，并确认软件停止；
+3. 释放回执永远不能当作获取租约的凭证（`released` 只应答释放）；
+4. 使用 bearer token 连接时跳过 challenge 握手；
+5. 重新获取控制前必须先 `clearStop()`，且线上确实出现 `stop{status:"clear"}` 帧；
+6. 遥测历史按时间戳有序，`move(FORWARD)` 落到右摇杆并清空左摇杆轴；
+7. 心跳与控制循环的节奏由服务端下发的 `ttl_ms` 和 `input_timeout_ms` 决定；
+8. 服务端无关闭握手直接断链时，会话进入 `ERROR` 且 `leased = false`；
+9. 未注册的 App key 会被以 `AUTH_FAILED` 拒绝；
+10. 拒绝证书与 pin 不匹配、以及签发给其他机器人的配对载荷。
 
 整个套件是纯 JVM 测试——不需要模拟器、真机，除回环外不访问网络。用例标记为 `e2e`，默认 `testDebugUnitTest` 会排除，并已接入 `check`。
 

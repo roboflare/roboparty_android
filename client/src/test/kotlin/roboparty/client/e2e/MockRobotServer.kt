@@ -59,6 +59,14 @@ class MockRobotServer(
     @Volatile
     var leaseStatus = "acquired"
 
+    /** Lease TTL advertised on acquire; the client derives its heartbeat interval from it. */
+    @Volatile
+    var leaseTtlMs = 5_000L
+
+    /** Input freshness window advertised on acquire; null leaves the field out. */
+    @Volatile
+    var inputTimeoutMs: Long? = null
+
     @Volatile
     var stopStatus = "stopped"
 
@@ -150,6 +158,32 @@ class MockRobotServer(
     suspend fun awaitFrame(type: String, timeoutMs: Long = 5_000): JsonObject =
         awaitFrame(timeoutMs) { it.typeOrNull() == type }
 
+    /** Pushes [count] extra battery frames on every open socket, for history/export checks. */
+    fun pushBatteryFrames(count: Int) {
+        for (index in 1..count) {
+            val sequence = 1_000 + index
+            val frame = buildJsonObject {
+                put("type", "battery")
+                put("timestamp", sequence.toLong())
+                put("sequence", sequence)
+                put("soc", 0.5)
+                put("voltage", 12.0)
+                put("current", 0.4)
+                put("temp", 30)
+            }.toString()
+            sockets.forEach { it.send(frame) }
+        }
+    }
+
+    /**
+     * Shuts the server down without a WebSocket close handshake, like a robot losing power:
+     * the client sees the TCP connection disappear instead of a clean close frame.
+     */
+    fun dropSockets() {
+        sockets.clear()
+        server.close()
+    }
+
     override fun close() {
         for (socket in sockets) {
             try {
@@ -239,7 +273,7 @@ class MockRobotServer(
                     if (ok) pushTelemetry(webSocket)
                 }
 
-                "lease.acquire" -> webSocket.send(leaseResponse(leaseStatus, ttlMs = 5_000))
+                "lease.acquire" -> webSocket.send(leaseResponse(leaseStatus, ttlMs = leaseTtlMs))
                 "lease.release" -> webSocket.send(leaseResponse("released"))
                 "heartbeat" -> webSocket.send(leaseResponse("heartbeat"))
                 "stop" -> webSocket.send(stopAck(frame["request_id"]?.jsonPrimitive?.contentOrNull))
@@ -271,6 +305,7 @@ class MockRobotServer(
         put("type", "lease")
         put("status", status)
         if (ttlMs != null) put("ttl_ms", ttlMs)
+        inputTimeoutMs?.let { put("input_timeout_ms", it) }
     }.toString()
 
     private fun stopAck(requestId: String?): String = buildJsonObject {

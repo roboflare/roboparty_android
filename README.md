@@ -248,13 +248,18 @@ The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. And
 
 ## 🧪 End-to-end tests
 
-`:roboparty-client:e2eTest` boots a mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus the JSON `/ws-json` channel. The suite drives the production client end to end:
+`:roboparty-client:e2eTest` boots a mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus the JSON `/ws-json` channel. Ten cases drive the production client end to end:
 
-1. decode a signed `roboparty://pair?data=...` URI and fetch `/identity` over pinned TLS;
-2. verify the Ed25519 pairing signature and register the P-256 app key through `/pair/register`;
-3. connect with challenge-response auth (the server verifies the ECDSA signature) and acquire a lease;
-4. stream control frames and heartbeats, receive telemetry, and confirm a software stop;
-5. reject a certificate that does not match the pin and payloads signed for another robot.
+1. pair over pinned TLS: decode the signed `roboparty://pair` URI, fetch `/identity`, verify the Ed25519 signature, and register the P-256 app key through `/pair/register`;
+2. run a full session: challenge-response auth (server-verified ECDSA), lease, control frames, heartbeats, telemetry, `CONTROL_BUSY` for a busy lease, and a software stop;
+3. never reuse a release receipt as an acquire grant (`released` only ever answers a release);
+4. skip the challenge handshake when connecting with a bearer token;
+5. require `clearStop()` — plus the `stop{status:"clear"}` frame on the wire — before control can be re-acquired;
+6. keep a timestamp-ordered telemetry history and put `move(FORWARD)` on the right stick while clearing the left axes;
+7. drive the heartbeat and input loops from the `ttl_ms` and `input_timeout_ms` the server advertises;
+8. move to `ERROR` with `leased = false` when the server drops the socket without a close handshake;
+9. refuse an unregistered app key with `AUTH_FAILED`;
+10. reject a certificate that does not match the pin and payloads signed for another robot.
 
 The suite is pure JVM — no emulator, robot, or network access beyond loopback. Tests are tagged `e2e`, excluded from `testDebugUnitTest`, and wired into `check`.
 

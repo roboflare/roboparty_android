@@ -12,9 +12,12 @@ import roboparty.client.RobotConnectionConfig
 import roboparty.client.RobotSession
 import roboparty.client.SessionPhase
 import roboparty.client.TlsPinTrust
+import roboparty.protocol.AuthException
 import roboparty.protocol.ControlInput
+import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.LeaseBusyException
+import roboparty.protocol.StoppedException
 import java.security.KeyPairGenerator
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -195,6 +198,155 @@ class ClientEndToEndTest {
                 assertTrue(
                     !repository.verifyPairingSignature(payload.copy(deviceSpkiSha256 = "00".repeat(32)), identity),
                 )
+            }
+        }
+    }
+
+    @Test
+    fun `stop latch must be cleared before control is re-acquired`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    session.connect()
+                    session.acquire()
+                    assertEquals(SessionPhase.LEASED, session.state.value.phase)
+
+                    session.requestStop()
+                    assertEquals(SessionPhase.STOPPED, session.state.value.phase)
+
+                    robot.leaseStatus = "stopped"
+                    val stopped = assertFailsWith<StoppedException> { session.acquire() }
+                    assertTrue(stopped.message.orEmpty().contains("stop latch"))
+
+                    session.clearStop()
+                    assertEquals(SessionPhase.IDLE, session.state.value.phase)
+                    assertTrue(robot.frames("stop").any { it["status"]?.jsonPrimitive?.content == "clear" })
+
+                    robot.leaseStatus = "acquired"
+                    session.acquire()
+                    assertEquals(SessionPhase.LEASED, session.state.value.phase)
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `telemetry history and direction frames reach the wire`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    session.connect()
+                    session.acquire()
+
+                    robot.pushBatteryFrames(3)
+                    // One frame is pushed on auth, three more here.
+                    awaitTrue {
+                        session.telemetryHistory.value.count { it.type == "battery" } >= 4
+                    }
+                    val receivedAt = session.telemetryHistory.value
+                        .filter { it.type == "battery" }
+                        .map { it.receivedAtMs }
+                    assertEquals(receivedAt.sorted(), receivedAt, "history must stay ordered")
+
+                    session.move(Direction.FORWARD, speed = 0.5f)
+                    val control = robot.awaitFrame { frame ->
+                        frame.typeOrNull() == "control" &&
+                            frame["right_stick_y"]?.jsonPrimitive?.content?.toDouble() == -0.5
+                    }
+                    assertEquals(0.0, control["left_stick_x"]!!.jsonPrimitive.content.toDouble(), 0.001)
+                    assertEquals(0.0, control["left_stick_y"]!!.jsonPrimitive.content.toDouble(), 0.001)
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a dropped socket moves the session to error`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    session.connect()
+                    session.acquire()
+
+                    robot.dropSockets()
+
+                    awaitTrue { session.state.value.phase == SessionPhase.ERROR }
+                    assertTrue(!session.state.value.leased)
+                    assertTrue(session.lastError.value != null, "a dropped socket must surface an error")
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `challenge auth is rejected for an unregistered app key`() = runBlocking {
+        val serverKey = newAppKey()
+        MockRobotServer(serverKey).use { robot ->
+            withTimeout(30_000) {
+                // The client signs the challenge with a key the robot never registered.
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    newAppKey(),
+                )
+                try {
+                    val error = assertFailsWith<AuthException> { session.connect() }
+                    assertEquals("AUTH_FAILED", error.code)
+                    assertTrue(robot.frames("control").isEmpty())
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the server advertised ttl drives heartbeat and input loops`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                robot.leaseTtlMs = 600
+                robot.inputTimeoutMs = 100
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    session.connect()
+                    session.acquire()
+                    assertEquals(600L, session.state.value.leaseTtlMs)
+                    assertEquals(100L, session.state.value.inputTimeoutMs)
+
+                    awaitTrue { robot.frames("heartbeat").size >= 2 }
+                    awaitTrue { robot.frames("control").size >= 3 }
+                } finally {
+                    session.close()
+                }
             }
         }
     }
