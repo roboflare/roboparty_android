@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,13 +31,15 @@ import io.github.roboflare.roboparty.android.UiActions
 import io.github.roboflare.roboparty.android.UiState
 import io.github.roboflare.roboparty.android.ui.theme.FlareOrange
 import roboparty.client.SessionPhase
+import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 
 @Composable
 fun ControlScreen(state: UiState, actions: UiActions) {
     var showStopConfirm by remember { mutableStateOf(false) }
-    var lt by remember { mutableStateOf(0f) }
-    var rt by remember { mutableStateOf(0f) }
+    // Positional: (value, steps, valueRange) — the named parameters are not public in 1.5.
+    val ltSlider = rememberSliderState(0f, 0, -1f..0f)
+    val rtSlider = rememberSliderState(0f, 0, -1f..0f)
 
     Column(
         modifier = Modifier
@@ -51,6 +54,10 @@ fun ControlScreen(state: UiState, actions: UiActions) {
                 state.phaseDetail?.let { Text(it) }
                 Text("协议版本：${state.protocolVersion ?: "未知"}")
                 Text("能力：${state.features.joinToString().ifBlank { "无" }}")
+                Text(
+                    "租约：${state.leaseStatus ?: "无"}" +
+                        (state.leaseTtlMs?.let { " · TTL ${it}ms" } ?: "")
+                )
                 state.lastError?.let { Text("错误：$it", color = MaterialTheme.colorScheme.error) }
             }
         }
@@ -81,24 +88,33 @@ fun ControlScreen(state: UiState, actions: UiActions) {
             Joystick { x, y -> actions.onJoystick(x, y) }
             Spacer(Modifier.padding(8.dp))
             Column(Modifier.weight(1f)) {
-                Text("LT / yaw: ${"%.2f".format(lt)}")
+                Text("LT / yaw: ${"%.2f".format(ltSlider.value)}")
                 Slider(
-                    value = lt,
-                    valueRange = -1f..0f,
-                    onValueChange = { lt = it; actions.onTrigger(lt, rt) },
+                    state = ltSlider,
+                    onValueChange = { value ->
+                        ltSlider.value = value
+                        actions.onTrigger(ltSlider.value, rtSlider.value)
+                    },
                 )
-                Text("RT / yaw: ${"%.2f".format(rt)}")
+                Text("RT / yaw: ${"%.2f".format(rtSlider.value)}")
                 Slider(
-                    value = rt,
-                    valueRange = -1f..0f,
-                    onValueChange = { rt = it; actions.onTrigger(lt, rt) },
+                    state = rtSlider,
+                    onValueChange = { value ->
+                        rtSlider.value = value
+                        actions.onTrigger(ltSlider.value, rtSlider.value)
+                    },
                 )
             }
         }
 
         DPad(state, actions)
+        DirectionPad(actions)
         ButtonGrid(state, actions)
         TelemetryPanel(state.telemetry)
+        OutlinedButton(
+            onClick = actions.onExportTelemetry,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("导出遥测（${state.telemetryFrames.size} 帧）") }
 
         state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
@@ -118,6 +134,20 @@ fun ControlScreen(state: UiState, actions: UiActions) {
                 TextButton(onClick = { showStopConfirm = false }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun DirectionPad(actions: UiActions) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("方向指令（保持，直到改变或点停）", style = MaterialTheme.typography.titleMedium)
+        Button(onClick = { actions.onDirection(Direction.FORWARD) }) { Text("前进") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { actions.onDirection(Direction.LEFT) }) { Text("左") }
+            OutlinedButton(onClick = { actions.onDirection(Direction.STOP) }) { Text("停") }
+            Button(onClick = { actions.onDirection(Direction.RIGHT) }) { Text("右") }
+        }
+        Button(onClick = { actions.onDirection(Direction.BACK) }) { Text("后退") }
     }
 }
 

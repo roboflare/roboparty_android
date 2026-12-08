@@ -57,10 +57,11 @@
 
 - 📱 **Native Kotlin client** — greenfield Kotlin implementation with Jetpack Compose, coroutines and `StateFlow`; AGP 9 built-in Kotlin is used for Android modules.
 - 🔏 **Fail-closed security** — pairing URI signature verification, TLS SPKI pinning, Keystore-backed P-256 app keys, challenge-response auth, and no plaintext control.
-- 🎮 **Leased control** — 3s lease TTL, 1s heartbeat, 20Hz input refresh and 500ms input freshness, ported from the CLI session semantics.
-- 🕹 **Complete control surface** — virtual joystick, LT/RT yaw, D-pad, A/B/X/Y/LB/RB, `X → A → B` enable sequence, software stop and clear.
-- 🧠 **Live telemetry** — battery, IMU and motor frames are buffered in `RobotSession` and throttled before rendering.
-- 📦 **Reusable AAR** — `:roboparty-client` packages pairing, transport, protocol and session lifecycle for other Android clients.
+- 🎮 **Leased control** — the lease TTL and input freshness come from the server's `lease` frame (`3000ms` / `500ms` by default); the heartbeat interval is derived from the TTL and the input loop from the freshness window.
+- 🕹 **Complete JSON control surface** — virtual joystick, `move` direction commands, LT/RT yaw, D-pad, A/B/X/Y/LB/RB, `X → A → B` enable sequence, software stop and clear.
+- 🧠 **Live telemetry** — `RobotSession` keeps the latest battery/IMU/motor frame plus a bounded 300-frame history per type; the UI renders at ~10Hz and can export the history as JSON Lines.
+- 🧭 **Local lease status** — phase, lease status, TTL and input timeout are surfaced in the UI, matching `roboparty_cli lease status`.
+- 📦 **Reusable AAR** — `:roboparty-client` packages pairing, transport, protocol and session lifecycle; every release attaches the AAR and a SHA-256 manifest.
 - 🧪 **Protocol tests** — unit tests cover JSON framing, axis/button mapping, error mapping, pairing URI parsing, session flow and telemetry formatting.
 
 > **Compatibility boundary:** WiFi/WSS only. Bluetooth Classic/BLE, legacy `AT+*`, UDP and CAN gamepad paths are intentionally not implemented, and rp_server v2 disables them by default.
@@ -131,7 +132,7 @@ The flow is fail-closed: identity pin verification precedes WSS connection, ever
 # 1. on the robot: create a v2 pairing code and URI
 rp-server-pair code
 
-# 2. build and install the app (requires Android SDK Platform 37)
+# 2. build and install the app (requires Android SDK Platform 37.2)
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 
@@ -175,16 +176,18 @@ rp-server-pair code
 | UI control | Wire behavior |
 |---|---|
 | **Connect** | Opens `wss://<host>:9000/ws-json` and completes auth; rejects `protocolVersion < 2`. |
-| **Acquire control** | Sends `{"type":"lease.acquire"}` and waits for the `lease` response. |
-| **Joystick** | Writes `left_stick_x/y`; rp_server mirrors them to `AXIS_RX/RY` while the right stick is centered. |
+| **Acquire control** | Sends `{"type":"lease.acquire"}` and only accepts an `acquired` receipt; a `released`/`expired` frame is never treated as a grant. |
+| **Joystick** | Writes `left_stick_x/y` and clears the right stick; rp_server mirrors them to `AXIS_RX/RY` while the right stick is centered. |
+| **Direction** | CLI `move` semantics: writes `right_stick_x/y` (forward = `-y`, right = `+x`) and clears the joystick axes, then holds until changed or stopped. |
 | **LT / RT** | Sends analog yaw axes in `[-1, 0]`, with button bits accepted by the gateway. |
 | **D-pad / buttons** | Sends `dpad_*` and `btn_*` booleans; unsupported JSON buttons are not exposed. |
 | **Enable X-A-B** | Presses X, A and B for 100ms each with 150ms gaps, matching the CLI sequence. |
 | **Emergency stop** | Sends `stop {status:"request"}` with a `request_id` and waits for `stopped/failed`. |
 | **Clear stop** | Sends `stop {status:"clear"}`; control must be acquired again afterwards. |
-| **Release** | Sends a neutral frame followed by `lease.release`. |
+| **Release** | Sends a neutral frame, `lease.release`, and waits up to 2s for the receipt so it cannot be reused by a later acquire. |
+| **Export telemetry** | Serialises the buffered history as JSON Lines and shares it as text. |
 
-> The stop dialog explicitly states that the receipt confirms **software** stop only. It is not proof of motor power-off or a physical E-stop.
+> The stop dialog explicitly states that the receipt confirms **software** stop only. It is not proof of motor power-off or a physical E-stop. Also, the direction pad and the joystick are mutually exclusive: both cannot drive the robot at the same time.
 
 <div align="right">
 
@@ -194,7 +197,11 @@ rp-server-pair code
 
 ## 🧰 Build and test
 
-Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOME` / `ANDROID_SDK_ROOT` configured.
+Prerequisites: JDK 17+ (CI builds with 21; the bytecode target is 17), Android SDK Platform `platforms;android-37.2` from the preview channel, Build Tools `37.0.0`, and `ANDROID_HOME` / `ANDROID_SDK_ROOT` configured.
+
+```bash
+sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
+```
 
 ```bash
 # 1. protocol unit tests
@@ -218,9 +225,20 @@ Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOM
 ./gradlew :app:installDebug
 ```
 
-Coverage gates fail the build: `:protocol` enforces 100% on every counter, while `:roboparty-client` and `:app` enforce 100% line, method and class coverage over the JVM-testable code. Android adapters (Keystore, DataStore, OkHttp/TLS) and Compose screens are excluded there and belong to instrumentation tests. Branch counters still report compiler-generated coroutine resume switches, whose `default` branches are unreachable.
+Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` and `:app` enforce 100% line, method and class coverage over an explicit include list, not over "all JVM-testable code":
 
-The Gradle wrapper is pinned to Gradle 9.6.0. Android modules rely on AGP 9 built-in Kotlin; do not add the legacy `org.jetbrains.kotlin.android` plugin.
+| Module | Gated classes | Excluded (needs a device) |
+|---|---|---|
+| `:roboparty-client` | `PairingUriParser`, `ChallengeAuth`, `RobotConnectionConfig`, `PairedRobot`, `TlsPinTrust`, `PairingRepository`, `RobotSession` | `RobotClient`, `SecureTokenStore`, `RobotPreferences`, `OkHttpWssTransport`, `AndroidAppKeyProvider`, `PinnedTrustManager` |
+| `:app` | `MainViewModel`, `RenderThrottle`, `TelemetryExport`, `TelemetryFormatting` | every Compose screen/component, `ui/theme`, `di`, `MainActivity`, generated Hilt classes |
+
+The excluded adapters are covered by instrumentation tests instead:
+
+```bash
+./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
+```
+
+The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. Android modules rely on AGP 9 built-in Kotlin; do not add the legacy `org.jetbrains.kotlin.android` plugin.
 
 <div align="right">
 
@@ -267,10 +285,10 @@ The suite is pure JVM — no emulator, robot, or network access beyond loopback.
 | Job | Interval | Responsibility |
 |---|---|---|
 | inbound | event-driven | Decode server events, update state/telemetry and wake response waiters. |
-| heartbeat | `1s` | Renew the 3000ms lease TTL. |
-| input refresh | `20Hz` | Send the latest `ControlInput` frame; release sends a neutral frame. |
+| heartbeat | `ttl / 3` (1s at the 3000ms default) | Renew the lease TTL advertised by the server. |
+| input refresh | `input_timeout / 10` (20Hz at the 500ms default) | Send the latest `ControlInput` frame; release sends a neutral frame. |
 
-Response waiting re-queues unmatched frames, so high-rate telemetry does not break `auth_result`, `challenge`, `lease` or `stop` correlation.
+Response waiting re-queues unmatched frames, so high-rate telemetry does not break `auth_result`, `challenge`, `lease` or `stop` correlation. Multiple requests can be outstanding at once: an emergency stop no longer collides with a lease acquire. A `lease` receipt is only accepted as a grant when its status is `acquired`.
 
 <div align="right">
 
@@ -295,12 +313,13 @@ Response waiting re-queues unmatched frames, so high-rate telemetry does not bre
 
 ## 🧠 Telemetry & UI state
 
-`RobotSession` keeps the latest `battery`, `imu` and `motors` frames in a single `TelemetrySnapshot`. The UI throttles rendering to roughly 5–10Hz so 50Hz IMU/battery pushes do not cause excessive recomposition.
+`RobotSession` keeps the latest `battery`, `imu` and `motors` frame in a single `TelemetrySnapshot` and appends every frame to a bounded history (300 frames per type). `MainViewModel` renders at most once every 100ms using a timestamp gate, so 50Hz IMU/battery pushes do not cause 50 recompositions per second. The buffered history can be exported as JSON Lines from the control screen.
 
 | Flow | Consumer |
 |---|---|
 | `state` | Status card, lease buttons and error banner. |
 | `telemetry` | `TelemetryPanel` battery/IMU/motor summary. |
+| `telemetryHistory` | Export action and frame counter. |
 | `lastError` | Error banner and stop diagnostics. |
 
 Nothing is persisted server-side by the client. rp_server owns policy, state and lease arbitration; the app holds only live session state.
@@ -342,7 +361,9 @@ The Android client follows `json_gateway.py` and `roboparty_cli/protocol.py` fie
 | `stop` | client → server | `status`, `request_id` |
 | `lease` / `stop` / `error` / telemetry | server → client | status, receipt or sensor payload |
 
-> JSON mode intentionally exposes only buttons supported by `json_gateway.py`: `btn_a/b/x/y/lb/rb/lt/rt` and `dpad_up/down/left/right`.
+> JSON mode intentionally exposes only buttons supported by `json_gateway.py`: `btn_a/b/x/y/lb/rb/lt/rt` and `dpad_up/down/left/right` — the same 12 that `roboparty_cli` accepts on `/ws-json`.
+>
+> The CLI's remaining command surface exists only on the protobuf `/ws` transport, which this client does not implement: `policy start/stop`, `reset` (admin scope), `skill_action`, and the extra `ls`/`rs`/`start`/`select`/`mode` buttons (`roboparty_cli` raises `ProtoDependencyError` for them on the JSON path too).
 
 <div align="right">
 
@@ -359,7 +380,9 @@ The Android client follows `json_gateway.py` and `roboparty_cli/protocol.py` fie
 # output: client/build/outputs/aar/roboparty-client-release.aar
 ```
 
-The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedRobot`, `TelemetrySnapshot` and the protocol models. The sample `:app` module demonstrates Hilt wiring and Compose integration.
+The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedRobot`, `TelemetrySnapshot`, `TelemetryFrame` and the protocol models. The sample `:app` module demonstrates Hilt wiring and Compose integration.
+
+Every release publishes the AAR as `roboparty-client-<version>.aar` next to the APK, together with `SHA256SUMS.txt`, so consumers have a download channel instead of building it themselves.
 
 <div align="right">
 
@@ -389,8 +412,8 @@ Every control frame crosses one ownership boundary: `RobotSession` must hold a l
 |---|---|---|
 | transport | `/ws-json` | Binary `/ws` is intentionally deferred. |
 | TLS | required | Remote plaintext control is never accepted. |
-| lease TTL | `3000ms` | Renewed by 1s heartbeat. |
-| input freshness | `500ms` | Renewed by 20Hz control frames only. |
+| lease TTL | `3000ms` (server default) | Taken from the `lease` frame; the heartbeat renews it at `ttl / 3`. |
+| input freshness | `500ms` (server default) | Taken from `input_timeout_ms`; control frames are sent every `input_timeout / 10`. |
 | stop | software receipt | `stopped/failed/cleared` is reported; physical state is not claimed. |
 
 ### `lease/safety enforcement`

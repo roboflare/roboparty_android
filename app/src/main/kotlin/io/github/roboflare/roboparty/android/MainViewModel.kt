@@ -3,6 +3,7 @@ package io.github.roboflare.roboparty.android
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.roboflare.roboparty.android.ui.TelemetryExport
 import io.github.roboflare.roboparty.android.ui.TelemetryFormatting
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,8 +15,11 @@ import roboparty.client.PairedRobot
 import roboparty.client.RobotGateway
 import roboparty.client.RobotSessionApi
 import roboparty.client.SessionPhase
+import roboparty.client.TelemetryFrame
 import roboparty.client.TelemetrySnapshot
 import roboparty.protocol.ControlInput
+import roboparty.protocol.Controls
+import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import javax.inject.Inject
 
@@ -37,6 +41,10 @@ data class UiState(
     val input: ControlInput = ControlInput(),
     val busy: Boolean = false,
     val message: String? = null,
+    val leaseStatus: String? = null,
+    val leaseTtlMs: Long? = null,
+    val telemetryFrames: List<TelemetryFrame> = emptyList(),
+    val exportPayload: String? = null,
 )
 
 data class UiActions(
@@ -54,7 +62,11 @@ data class UiActions(
     val onJoystick: (Float, Float) -> Unit,
     val onTrigger: (Float, Float) -> Unit,
     val onButton: (GameButton, Boolean) -> Unit,
+    val onDirection: (Direction) -> Unit,
     val onShowPair: () -> Unit,
+    val onClearCredentials: () -> Unit,
+    val onExportTelemetry: () -> Unit,
+    val onExportHandled: () -> Unit,
 )
 
 @HiltViewModel
@@ -97,7 +109,11 @@ class MainViewModel @Inject constructor(
         onJoystick = ::updateJoystick,
         onTrigger = ::updateTriggers,
         onButton = ::setButton,
-        onShowPair = { _uiState.update { it.copy(screen = AppScreen.PAIR) } },
+        onDirection = ::moveDirection,
+        onShowPair = ::showPair,
+        onClearCredentials = ::clearCredentials,
+        onExportTelemetry = ::exportTelemetry,
+        onExportHandled = { _uiState.update { it.copy(exportPayload = null) } },
     )
 
     fun onPairingUri(uri: String) {
@@ -142,6 +158,8 @@ class MainViewModel @Inject constructor(
                     serviceToken = state.serviceToken.trim().ifBlank { null },
                 )
             }.onSuccess { newSession ->
+                // A reconnect must not leave the previous WebSocket and loops running.
+                stopSession()
                 session = newSession
                 bindSession(newSession)
                 _uiState.update { it.copy(busy = false, screen = AppScreen.CONTROL) }
@@ -151,9 +169,47 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    private fun showPair() {
+        val current = session
+        if (current != null && _uiState.value.phase == SessionPhase.LEASED) {
+            viewModelScope.launch { runCatching { current.release() } }
+        }
+        _uiState.update { it.copy(screen = AppScreen.PAIR) }
+    }
+
+    private fun clearCredentials() {
+        val current = session
+        session = null
+        collectors.forEach { it.cancel() }
+        collectors.clear()
+        viewModelScope.launch {
+            runCatching { current?.close() }
+            runCatching { robotClient.clear() }
+            _uiState.update {
+                it.copy(
+                    paired = null,
+                    phase = SessionPhase.DISCONNECTED,
+                    phaseDetail = null,
+                    protocolVersion = null,
+                    features = emptyList(),
+                    lastError = null,
+                    telemetry = TelemetrySnapshot(),
+                    telemetryFrames = emptyList(),
+                    leaseStatus = null,
+                    leaseTtlMs = null,
+                    busy = false,
+                    screen = AppScreen.PAIR,
+                    message = "已清除凭据，请重新配对",
+                )
+            }
+        }
+    }
+
     private fun bindSession(newSession: RobotSessionApi) {
         collectors.forEach { it.cancel() }
         collectors.clear()
+        val telemetryThrottle = RenderThrottle(TELEMETRY_RENDER_INTERVAL_MS)
+        val historyThrottle = RenderThrottle(TELEMETRY_RENDER_INTERVAL_MS)
         collectors += viewModelScope.launch {
             newSession.state.collect { state ->
                 _uiState.update {
@@ -162,13 +218,25 @@ class MainViewModel @Inject constructor(
                         phaseDetail = state.detail,
                         protocolVersion = state.protocolVersion,
                         features = state.features,
+                        leaseStatus = state.leaseStatus,
+                        leaseTtlMs = state.leaseTtlMs,
                     )
                 }
             }
         }
         collectors += viewModelScope.launch {
+            // Server telemetry can arrive at 50Hz; render at ~10Hz of telemetry time instead.
             newSession.telemetry.collect { telemetry ->
-                _uiState.update { it.copy(telemetry = telemetry) }
+                if (telemetryThrottle.shouldRender(telemetry.updatedAtMs)) {
+                    _uiState.update { it.copy(telemetry = telemetry) }
+                }
+            }
+        }
+        collectors += viewModelScope.launch {
+            newSession.telemetryHistory.collect { frames ->
+                if (historyThrottle.shouldRender(frames.lastOrNull()?.receivedAtMs ?: 0L)) {
+                    _uiState.update { it.copy(telemetryFrames = frames) }
+                }
             }
         }
         collectors += viewModelScope.launch {
@@ -188,6 +256,16 @@ class MainViewModel @Inject constructor(
 
     private fun enable() = launchSessionAction { it.enableSequence() }
 
+    private fun exportTelemetry() {
+        val payload = TelemetryExport.toJsonLines(_uiState.value.telemetryFrames)
+        _uiState.update {
+            it.copy(
+                exportPayload = payload,
+                message = if (payload.isBlank()) "没有可导出的遥测帧" else it.message,
+            )
+        }
+    }
+
     private fun launchSessionAction(action: suspend (RobotSessionApi) -> Unit) {
         val current = session ?: return
         viewModelScope.launch {
@@ -197,7 +275,17 @@ class MainViewModel @Inject constructor(
     }
 
     private fun updateJoystick(x: Float, y: Float) {
-        _uiState.update { it.copy(input = it.input.copy(leftStickX = x, leftStickY = y)) }
+        _uiState.update {
+            it.copy(
+                input = it.input.copy(
+                    leftStickX = x,
+                    leftStickY = y,
+                    // rp_server only mirrors the left stick while the right stick is centred.
+                    rightStickX = 0f,
+                    rightStickY = 0f,
+                )
+            )
+        }
         session?.updateInput(_uiState.value.input)
     }
 
@@ -214,6 +302,21 @@ class MainViewModel @Inject constructor(
         session?.updateInput(_uiState.value.input)
     }
 
+    private fun moveDirection(direction: Direction) {
+        val (rightX, rightY) = Controls.directionAxes(direction)
+        _uiState.update {
+            it.copy(
+                input = it.input.copy(
+                    leftStickX = 0f,
+                    leftStickY = 0f,
+                    rightStickX = rightX,
+                    rightStickY = rightY,
+                )
+            )
+        }
+        session?.move(direction)
+    }
+
     fun onBackground() {
         viewModelScope.launch { session?.release() }
     }
@@ -226,6 +329,20 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { current?.close() }
     }
 
+    private fun stopSession() {
+        val previous = session
+        session = null
+        collectors.forEach { it.cancel() }
+        collectors.clear()
+        if (previous != null) {
+            viewModelScope.launch { runCatching { previous.close() } }
+        }
+    }
+
     val telemetrySnapshot: String
         get() = TelemetryFormatting.summary(_uiState.value.telemetry)
+
+    private companion object {
+        const val TELEMETRY_RENDER_INTERVAL_MS = 100L
+    }
 }

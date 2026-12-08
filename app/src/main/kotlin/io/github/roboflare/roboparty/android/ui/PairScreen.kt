@@ -11,11 +11,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.roboflare.roboparty.android.UiActions
 import io.github.roboflare.roboparty.android.UiState
@@ -69,11 +73,14 @@ fun PairScreen(state: UiState, actions: UiActions) {
         }
 
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = state.serviceToken,
-            onValueChange = actions.onServiceTokenChange,
+        val tokenState = rememberTextFieldState(state.serviceToken)
+        LaunchedEffect(tokenState) {
+            snapshotFlow { tokenState.text.toString() }
+                .collect(actions.onServiceTokenChange)
+        }
+        OutlinedSecureTextField(
+            state = tokenState,
             label = { Text("服务 Token（可选，仅开发调试）") },
-            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -84,6 +91,15 @@ fun PairScreen(state: UiState, actions: UiActions) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(if (state.busy) "处理中..." else "配对并保存")
+        }
+
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = actions.onClearCredentials,
+            enabled = !state.busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("清除凭据并重新配对")
         }
 
         if (state.paired != null) {

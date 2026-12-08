@@ -63,9 +63,15 @@ fun Joystick(
                             offset = Offset.Zero
                             onChange(0f, 0f)
                         },
+                        onDragCancel = {
+                            // A cancelled gesture must not leave the last non-zero input latched.
+                            offset = Offset.Zero
+                            onChange(0f, 0f)
+                        },
                     ) { _, drag ->
                         val next = offset + drag
-                        val limited = if (next.getDistance() > radius) next / radius * radius else next
+                        val distance = next.getDistance()
+                        val limited = if (distance > radius) next / distance * radius else next
                         offset = limited
                         onChange(limited.x / radius, -limited.y / radius)
                     }

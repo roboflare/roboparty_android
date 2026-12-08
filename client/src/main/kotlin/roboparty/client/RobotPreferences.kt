@@ -33,6 +33,11 @@ class RobotPreferences(
 
     suspend fun tlsPin(): String? = dataStore.data.first()[TLS_PIN]
 
+    /** Removes the saved pairing so the next connect requires a fresh pairing URI. */
+    suspend fun clear() {
+        dataStore.edit { prefs -> prefs.clear() }
+    }
+
     suspend fun pairedRobot(): PairedRobot? = dataStore.data.first().let { prefs ->
         val host = prefs[HOST] ?: return null
         val pin = prefs[TLS_PIN] ?: return null

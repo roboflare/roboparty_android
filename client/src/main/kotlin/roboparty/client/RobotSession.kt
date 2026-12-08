@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -14,15 +15,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import roboparty.protocol.AuthException
 import roboparty.protocol.ControlInput
+import roboparty.protocol.Controls
+import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.JsonMessages
+import roboparty.protocol.LeaseState
 import roboparty.protocol.ProtocolException
 import roboparty.protocol.ServerErrors
 import roboparty.protocol.ServerEvent
+import roboparty.protocol.StopAck
 import roboparty.protocol.StopFailedException
 import roboparty.protocol.StopStatus
 import roboparty.protocol.TransportException
@@ -46,6 +52,10 @@ data class SessionState(
     val detail: String? = null,
     val protocolVersion: Int? = null,
     val features: List<String> = emptyList(),
+    val leased: Boolean = false,
+    val leaseStatus: String? = null,
+    val leaseTtlMs: Long? = null,
+    val inputTimeoutMs: Long? = null,
 )
 
 data class TelemetrySnapshot(
@@ -53,6 +63,13 @@ data class TelemetrySnapshot(
     val imu: JsonObject? = null,
     val motors: JsonObject? = null,
     val updatedAtMs: Long = 0L,
+)
+
+/** One received telemetry frame, kept for history and export. */
+data class TelemetryFrame(
+    val type: String,
+    val payload: JsonObject,
+    val receivedAtMs: Long,
 )
 
 private data class PendingWaiter(
@@ -71,6 +88,7 @@ class RobotSession(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mutex = Mutex()
     private val parked = ArrayDeque<ServerEvent>()
+    private val waiters = mutableListOf<PendingWaiter>()
     private val desiredInput = AtomicReference(ControlInput())
     private val sequence = AtomicInteger()
 
@@ -80,14 +98,19 @@ class RobotSession(
     private val _telemetry = MutableStateFlow(TelemetrySnapshot())
     override val telemetry: StateFlow<TelemetrySnapshot> = _telemetry
 
+    private val _telemetryHistory = MutableStateFlow<List<TelemetryFrame>>(emptyList())
+    override val telemetryHistory: StateFlow<List<TelemetryFrame>> = _telemetryHistory
+    private val historyByType = mutableMapOf<String, ArrayDeque<TelemetryFrame>>()
+
     private val _lastError = MutableStateFlow<String?>(null)
     override val lastError: StateFlow<String?> = _lastError
 
-    private var waiter: PendingWaiter? = null
     private var inboundJob: Job? = null
     private var heartbeatJob: Job? = null
     private var inputJob: Job? = null
     private var leased = false
+    private var leaseTtlMs = DEFAULT_LEASE_TTL_MS
+    private var inputTimeoutMs = DEFAULT_INPUT_TIMEOUT_MS
     private var closedIntentionally = false
 
     override var sessionToken: String? = null
@@ -131,16 +154,24 @@ class RobotSession(
     override suspend fun acquire() {
         ensureConnected()
         if (leased) return
-        _state.value = _state.value.copy(phase = SessionPhase.LEASE_PENDING)
+        _state.value = _state.value.copy(phase = SessionPhase.LEASE_PENDING, leaseStatus = "pending")
+        // A late ack from a previous release must never be mistaken for this grant.
+        dropLeaseEvents()
         transport.send(JsonMessages.encode(JsonMessages.leaseAcquire()))
-        val event = awaitEvent({ it is ServerEvent.LeaseEvent }, RESPONSE_TIMEOUT_MS)
+        val event = awaitEvent({ isLeaseGrant(it) }, RESPONSE_TIMEOUT_MS)
         val lease = (event as ServerEvent.LeaseEvent).value
         ServerErrors.fromLeaseStatus(lease.status)?.let { throw it }
-        require(lease.status in setOf("acquired", "heartbeat", "released")) {
+        require(lease.status?.lowercase() == "acquired") {
             "unexpected lease response: ${lease.status}"
         }
         leased = true
-        _state.value = _state.value.copy(phase = SessionPhase.LEASED, detail = null)
+        applyLeaseHint(lease)
+        _state.value = _state.value.copy(
+            phase = SessionPhase.LEASED,
+            detail = null,
+            leased = true,
+            leaseStatus = "acquired",
+        )
         startHeartbeat()
         startInputLoop()
     }
@@ -153,16 +184,39 @@ class RobotSession(
             runCatching {
                 sendControlFrame(ControlInput(), force = true)
                 transport.send(JsonMessages.encode(JsonMessages.leaseRelease()))
+                // Wait for the server receipt so it cannot be parked and reused by a later acquire.
+                awaitEvent({ isLeaseReleaseAck(it) }, RELEASE_ACK_TIMEOUT_MS)
             }
             leased = false
         }
+        dropLeaseEvents()
         if (_state.value.phase != SessionPhase.ERROR) {
-            _state.value = _state.value.copy(phase = SessionPhase.IDLE, detail = null)
+            _state.value = _state.value.copy(
+                phase = SessionPhase.IDLE,
+                detail = null,
+                leased = false,
+                leaseStatus = "released",
+            )
         }
     }
 
     override fun updateInput(input: ControlInput) {
         desiredInput.set(input)
+        if (leased && inputJob?.isActive != true) startInputLoop()
+    }
+
+    override fun move(direction: Direction, speed: Float) {
+        val (rightX, rightY) = Controls.directionAxes(direction, speed)
+        // rp_server mirrors the left stick to AXIS_RX/RY only while the right stick is
+        // centred, so a direction command must clear the joystick axes.
+        desiredInput.set(
+            desiredInput.get().copy(
+                leftStickX = 0f,
+                leftStickY = 0f,
+                rightStickX = rightX,
+                rightStickY = rightY,
+            )
+        )
         if (leased && inputJob?.isActive != true) startInputLoop()
     }
 
@@ -176,9 +230,15 @@ class RobotSession(
     override suspend fun pressButton(button: GameButton, holdMs: Long) {
         ensureLeased()
         val base = desiredInput.get()
-        sendControlFrame(base.copy(buttons = base.buttons + button), force = true)
-        delay(holdMs)
-        sendControlFrame(base.copy(buttons = base.buttons - button), force = true)
+        val pressed = base.copy(buttons = base.buttons + button)
+        desiredInput.set(pressed)
+        try {
+            sendControlFrame(pressed, force = true)
+            delay(holdMs)
+        } finally {
+            desiredInput.set(base)
+            sendControlFrame(base, force = true)
+        }
     }
 
     override suspend fun enableSequence() {
@@ -188,7 +248,7 @@ class RobotSession(
         }
     }
 
-    override suspend fun requestStop(): roboparty.protocol.StopAck {
+    override suspend fun requestStop(): StopAck {
         ensureConnected()
         val requestId = randomHex()
         transport.send(JsonMessages.encode(JsonMessages.stop(StopStatus.REQUEST, requestId)))
@@ -204,7 +264,12 @@ class RobotSession(
         heartbeatJob?.cancel()
         heartbeatJob = null
         leased = false
-        _state.value = _state.value.copy(phase = SessionPhase.STOPPED, detail = "software stop confirmed")
+        _state.value = _state.value.copy(
+            phase = SessionPhase.STOPPED,
+            detail = "software stop confirmed",
+            leased = false,
+            leaseStatus = "stopped",
+        )
         return ack
     }
 
@@ -259,26 +324,37 @@ class RobotSession(
     private suspend fun handleEvent(event: ServerEvent) {
         mutex.withLock {
             applyEvent(event)
-            val current = waiter
-            when {
-                current != null && current.predicate(event) -> {
-                    current.deferred.complete(event)
-                    waiter = null
-                }
-
-                current != null && event is ServerEvent.ErrorServerEvent -> {
-                    current.deferred.completeExceptionally(
-                        ServerErrors.from(event.value.code, event.value.message)
-                    )
-                    waiter = null
-                }
-
-                else -> {
+            val serverError = (event as? ServerEvent.ErrorServerEvent)?.let {
+                ServerErrors.from(it.value.code, it.value.message)
+            }
+            if (serverError != null) {
+                // A protocol error aborts every outstanding request at once.
+                val hadWaiters = waiters.isNotEmpty()
+                waiters.forEach { it.deferred.completeExceptionally(serverError) }
+                waiters.clear()
+                if (!hadWaiters) {
                     parked.add(event)
-                    if (parked.size > 64) parked.removeFirst()
+                    trimParked()
                 }
+                return@withLock
+            }
+            val matched = waiters.filter { it.predicate(event) }
+            if (matched.isNotEmpty()) {
+                matched.forEach { waiter ->
+                    waiter.deferred.complete(event)
+                    waiters.remove(waiter)
+                }
+            } else if (event !is ServerEvent.TelemetryServerEvent) {
+                // Telemetry is already folded into the snapshot; queueing it at 50Hz
+                // would evict the responses that actually need to be parked.
+                parked.add(event)
+                trimParked()
             }
         }
+    }
+
+    private fun trimParked() {
+        if (parked.size > PARKED_LIMIT) parked.removeFirst()
     }
 
     private fun applyEvent(event: ServerEvent) {
@@ -288,28 +364,43 @@ class RobotSession(
             }
 
             is ServerEvent.LeaseEvent -> {
-                when (event.value.status?.lowercase()) {
+                applyLeaseHint(event.value)
+                val status = event.value.status?.lowercase()
+                val phase = when (status) {
                     "acquired", "heartbeat" -> {
                         leased = true
-                        _state.value = _state.value.copy(phase = SessionPhase.LEASED)
+                        SessionPhase.LEASED
                     }
 
                     "stopped" -> {
                         leased = false
-                        _state.value = _state.value.copy(phase = SessionPhase.STOPPED)
+                        SessionPhase.STOPPED
                     }
 
                     "released", "expired" -> {
                         leased = false
-                        _state.value = _state.value.copy(phase = SessionPhase.IDLE)
+                        SessionPhase.IDLE
                     }
+
+                    else -> null
                 }
+                _state.value = _state.value.copy(
+                    phase = phase ?: _state.value.phase,
+                    leased = leased,
+                    leaseStatus = status ?: _state.value.leaseStatus,
+                    leaseTtlMs = leaseTtlMs,
+                    inputTimeoutMs = inputTimeoutMs,
+                )
             }
 
             is ServerEvent.StopEvent -> {
                 if (event.value.status == "stopped") {
                     leased = false
-                    _state.value = _state.value.copy(phase = SessionPhase.STOPPED)
+                    _state.value = _state.value.copy(
+                        phase = SessionPhase.STOPPED,
+                        leased = false,
+                        leaseStatus = "stopped",
+                    )
                 }
             }
 
@@ -321,43 +412,89 @@ class RobotSession(
 
             is ServerEvent.TelemetryServerEvent -> {
                 val raw = event.value.raw
-                _telemetry.value = when (event.value.type) {
+                val type = event.value.type
+                val receivedAtMs = System.currentTimeMillis()
+                _telemetry.value = when (type) {
                     "battery" -> _telemetry.value.copy(battery = raw)
                     "imu" -> _telemetry.value.copy(imu = raw)
                     "motors" -> _telemetry.value.copy(motors = raw)
                     else -> _telemetry.value
-                }.copy(updatedAtMs = System.currentTimeMillis())
+                }.copy(updatedAtMs = receivedAtMs)
+                if (isRecordedTelemetry(type)) {
+                    val queue = historyByType.getOrPut(type) { ArrayDeque() }
+                    queue.addLast(TelemetryFrame(type, raw, receivedAtMs))
+                    while (queue.size > TELEMETRY_HISTORY_LIMIT) queue.removeFirst()
+                    _telemetryHistory.value = historyByType.values
+                        .flatMap { it.toList() }
+                        .sortedBy { it.receivedAtMs }
+                }
             }
 
             else -> Unit
         }
     }
 
+    private fun applyLeaseHint(lease: LeaseState) {
+        lease.ttl_ms?.let { leaseTtlMs = it }
+        lease.input_timeout_ms?.let { inputTimeoutMs = it }
+    }
+
+    /** `acquired`/`heartbeat`/`busy`/`stopped` all answer an acquire; `released` never does. */
+    private fun isLeaseGrant(event: ServerEvent): Boolean {
+        if (event !is ServerEvent.LeaseEvent) return false
+        return !isReleaseStatus(event.value.status)
+    }
+
+    private fun isLeaseReleaseAck(event: ServerEvent): Boolean {
+        if (event !is ServerEvent.LeaseEvent) return false
+        return isReleaseStatus(event.value.status)
+    }
+
+    /** `released` and `expired` only ever answer a release, never an acquire. */
+    private fun isReleaseStatus(status: String?): Boolean {
+        val normalised = status?.lowercase()
+        return normalised == "released" || normalised == "expired"
+    }
+
     private suspend fun awaitEvent(
         predicate: (ServerEvent) -> Boolean,
         timeoutMs: Long,
     ): ServerEvent {
-        val deferred = CompletableDeferred<ServerEvent>()
+        val pending = PendingWaiter(predicate, CompletableDeferred())
         mutex.withLock {
             val index = parked.indexOfFirst(predicate)
             if (index >= 0) {
                 return parked.removeAt(index)
             }
-            check(waiter == null) { "only one response waiter is supported at a time" }
-            waiter = PendingWaiter(predicate, deferred)
+            waiters.add(pending)
         }
-        return withTimeout(timeoutMs) { deferred.await() }
+        return try {
+            withTimeout(timeoutMs) { pending.deferred.await() }
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock { waiters.remove(pending) }
+            }
+        }
+    }
+
+    private suspend fun dropLeaseEvents() {
+        mutex.withLock {
+            val iterator = parked.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next() is ServerEvent.LeaseEvent) iterator.remove()
+            }
+        }
     }
 
     private suspend fun onInboundClosed(cause: Throwable?) {
         if (closedIntentionally) return
         val error = cause ?: TransportException("WebSocket closed")
         _lastError.value = error.message ?: "connection closed"
-        _state.value = _state.value.copy(phase = SessionPhase.ERROR, detail = error.message)
+        _state.value = _state.value.copy(phase = SessionPhase.ERROR, detail = error.message, leased = false)
         leased = false
         mutex.withLock {
-            waiter?.deferred?.completeExceptionally(error)
-            waiter = null
+            waiters.forEach { it.deferred.completeExceptionally(error) }
+            waiters.clear()
         }
     }
 
@@ -365,14 +502,18 @@ class RobotSession(
         if (heartbeatJob?.isActive == true) return
         heartbeatJob = scope.launch {
             while (isActive && leased && !closedIntentionally) {
-                delay(HEARTBEAT_INTERVAL_MS)
+                delay(heartbeatIntervalMs())
                 if (!leased || closedIntentionally) continue
                 runCatching {
                     transport.send(JsonMessages.encode(JsonMessages.heartbeat()))
                 }.onFailure { error ->
                     _lastError.value = "heartbeat failed: ${error.message}"
                     leased = false
-                    _state.value = _state.value.copy(phase = SessionPhase.ERROR, detail = "heartbeat failed")
+                    _state.value = _state.value.copy(
+                        phase = SessionPhase.ERROR,
+                        detail = "heartbeat failed",
+                        leased = false,
+                    )
                 }
             }
         }
@@ -383,7 +524,7 @@ class RobotSession(
         inputJob = scope.launch {
             while (isActive && leased && !closedIntentionally) {
                 sendControlFrame(desiredInput.get())
-                delay(INPUT_INTERVAL_MS)
+                delay(inputIntervalMs())
             }
         }
     }
@@ -395,15 +536,30 @@ class RobotSession(
         )
     }
 
+    /** Only the three documented telemetry channels are kept in the export history. */
+    private fun isRecordedTelemetry(type: String): Boolean =
+        type == "battery" || type == "imu" || type == "motors"
+
     private fun randomHex(): String {
         val bytes = SecureRandom().generateSeed(8)
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private fun heartbeatIntervalMs(): Long = (leaseTtlMs / 3).coerceIn(MIN_HEARTBEAT_MS, MAX_HEARTBEAT_MS)
+
+    private fun inputIntervalMs(): Long = (inputTimeoutMs / 10).coerceIn(MIN_INPUT_MS, MAX_INPUT_MS)
+
     private companion object {
-        const val HEARTBEAT_INTERVAL_MS = 1_000L
-        const val INPUT_INTERVAL_MS = 50L
+        const val DEFAULT_LEASE_TTL_MS = 3_000L
+        const val DEFAULT_INPUT_TIMEOUT_MS = 500L
+        const val MIN_HEARTBEAT_MS = 200L
+        const val MAX_HEARTBEAT_MS = 5_000L
+        const val MIN_INPUT_MS = 20L
+        const val MAX_INPUT_MS = 100L
         const val AUTH_TIMEOUT_MS = 5_000L
         const val RESPONSE_TIMEOUT_MS = 5_000L
+        const val RELEASE_ACK_TIMEOUT_MS = 2_000L
+        const val TELEMETRY_HISTORY_LIMIT = 300
+        const val PARKED_LIMIT = 64
     }
 }

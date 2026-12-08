@@ -30,13 +30,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Check version
         shell: bash
         run: |
           set -euo pipefail
           VERSION_NAME=$(grep -m1 -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          echo "versionName=$VERSION_NAME tag=$GITHUB_REF_NAME"
+          VERSION_CODE=$(grep -m1 -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
+          [ -n "$VERSION_NAME" ] || { echo "::error::versionName not found in app/build.gradle.kts"; exit 1; }
+          [ -n "$VERSION_CODE" ] || { echo "::error::versionCode not found in app/build.gradle.kts"; exit 1; }
+          [ "$VERSION_CODE" -ge 1 ] || { echo "::error::versionCode must be a positive integer"; exit 1; }
+          echo "versionName=$VERSION_NAME versionCode=$VERSION_CODE tag=$GITHUB_REF_NAME"
           if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
             TAG_VERSION="${GITHUB_REF_NAME#v}"
             [ "$TAG_VERSION" = "$VERSION_NAME" ] || {
@@ -45,6 +51,7 @@ jobs:
             }
           fi
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -67,6 +74,9 @@ jobs:
 
       - name: Build release APK
         run: ./gradlew --console=plain :app:assembleRelease
+
+      - name: Build client AAR
+        run: ./gradlew --console=plain :roboparty-client:assembleRelease
 
       - name: Resolve signing inputs
         id: signing
@@ -116,20 +126,62 @@ jobs:
           cp "$UNSIGNED" "$APK"
           echo "APK=$APK" >> "$GITHUB_ENV"
 
-      - name: Upload APK artifact
+      - name: Package AAR and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAR="roboparty-client-${VERSION_NAME}.aar"
+          cp "$(find client/build/outputs/aar -name 'roboparty-client-release.aar' | head -n1)" "$AAR"
+          sha256sum "$APK" "$AAR" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "AAR=$AAR" >> "$GITHUB_ENV"
+
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: roboparty-android-apk
-          path: ${{ env.APK }}
+          name: roboparty-android-release
+          path: |
+            ${{ env.APK }}
+            ${{ env.AAR }}
+            SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish release asset
+      - name: Publish release assets
         # PAT with release / package write scope; stored only as ROBOFLARE_TOKEN.
         env:
           GH_TOKEN: ${{ secrets.ROBOFLARE_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          ls -lh "$APK"
-          gh release upload "$GITHUB_REF_NAME" "$APK" --clobber \
+          ls -lh "$APK" "$AAR" SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" "$APK" "$AAR" SHA256SUMS.txt --clobber \
             --repo "$GITHUB_REPOSITORY"
+
+      - name: Append release notes
+        env:
+          GH_TOKEN: ${{ secrets.ROBOFLARE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MARKET="### Android build ${VERSION_NAME} (versionCode ${VERSION_CODE})"
+          gh release view "$GITHUB_REF_NAME" --json body --jq '.body' > current.md
+          if grep -qF "$MARKET" current.md; then
+            echo "release notes already carry ${VERSION_NAME}; leaving them as-is"
+            exit 0
+          fi
+          PREVIOUS="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          {
+            echo
+            echo "$MARKET"
+            echo
+            if [ -n "$PREVIOUS" ]; then
+              echo "Changes since ${PREVIOUS}:"
+              echo
+              git log --no-merges --pretty='- %s' "${PREVIOUS}..${GITHUB_REF_NAME}"
+            else
+              echo "Most recent changes:"
+              echo
+              git log --no-merges --pretty='- %s' -n 20 "${GITHUB_REF_NAME}"
+            fi
+          } >> current.md
+          gh release edit "$GITHUB_REF_NAME" --notes-file current.md --repo "$GITHUB_REPOSITORY"

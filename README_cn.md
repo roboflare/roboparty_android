@@ -57,10 +57,11 @@
 
 - 📱 **原生 Kotlin 客户端** — 全新 Kotlin 实现，使用 Jetpack Compose、协程与 `StateFlow`；Android 模块使用 AGP 9 内置 Kotlin。
 - 🔏 **Fail-closed 安全** — 配对 URI 签名验证、TLS SPKI pin、Keystore 中的 P-256 App 密钥、challenge-response 鉴权，且不允许明文控制。
-- 🎮 **租约控制** — 3s 租约 TTL、1s 心跳、20Hz 输入刷新与 500ms 输入新鲜度，语义移植自 CLI 会话。
-- 🕹 **完整控制界面** — 虚拟摇杆、LT/RT 偏航、方向键、A/B/X/Y/LB/RB、`X → A → B` 使能序列、软件停止与清除。
-- 🧠 **实时遥测** — 电池、IMU 与电机帧由 `RobotSession` 缓冲，渲染前做节流。
-- 📦 **可复用 AAR** — `:roboparty-client` 封装配对、传输、协议与会话生命周期，供其他 Android 客户端复用。
+- 🎮 **租约控制** — 租约 TTL 与输入新鲜度取自服务端 `lease` 帧（默认 3000ms / 500ms）；心跳间隔由 TTL 推导，输入循环由新鲜度窗口推导。
+- 🕹 **完整 JSON 控制面** — 虚拟摇杆、`move` 方向指令、LT/RT 偏航、方向键、A/B/X/Y/LB/RB、`X → A → B` 使能序列、软件停止与清除。
+- 🧠 **实时遥测** — `RobotSession` 保留每类最新一帧，并维护每类 300 帧的有界历史；UI 以约 10Hz 渲染，且可把历史导出为 JSON Lines。
+- 🧭 **本地租约状态** — 阶段、租约状态、TTL 与输入超时都会展示，对应 `roboparty_cli lease status`。
+- 📦 **可复用 AAR** — `:roboparty-client` 封装配对、传输、协议与会话生命周期；每次发布都附带 AAR 与 SHA-256 清单。
 - 🧪 **协议测试** — 单测覆盖 JSON 帧、轴/按钮映射、错误映射、配对 URI 解析、会话流程和遥测格式化。
 
 > **兼容边界：** 仅支持 WiFi/WSS。Bluetooth Classic/BLE、旧 `AT+*`、UDP 与 CAN 手柄路径均不实现；rp_server v2 默认也禁用这些通道。
@@ -131,7 +132,7 @@
 # 1. 在机器人上生成 v2 配对码与 URI
 rp-server-pair code
 
-# 2. 构建并安装应用（需要 Android SDK Platform 37）
+# 2. 构建并安装应用（需要 Android SDK Platform 37.2）
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 
@@ -175,16 +176,18 @@ rp-server-pair code
 | 界面控件 | 线上行为 |
 |---|---|
 | **Connect** | 打开 `wss://<host>:9000/ws-json` 并完成鉴权；拒绝 `protocolVersion < 2`。 |
-| **Acquire control** | 发送 `{"type":"lease.acquire"}` 并等待 `lease` 响应。 |
-| **Joystick** | 写 `left_stick_x/y`；右摇杆居中时 rp_server 镜像到 `AXIS_RX/RY`。 |
+| **Acquire control** | 发送 `{"type":"lease.acquire"}`，且只接受 `acquired` 回执；`released`/`expired` 帧绝不会被当作授权。 |
+| **Joystick** | 写 `left_stick_x/y` 并清零右摇杆；右摇杆居中时 rp_server 会镜像到 `AXIS_RX/RY`。 |
+| **方向指令** | 对齐 CLI `move` 语义：写 `right_stick_x/y`（前进为 `-y`，右移为 `+x`）并清零摇杆轴，之后保持直到改变或点停。 |
 | **LT / RT** | 发送 `[-1, 0]` 范围的模拟偏航轴，网关也接受按钮位。 |
 | **方向键 / 按钮** | 发送 `dpad_*` 与 `btn_*` 布尔值；不暴露 JSON 不支持的按钮。 |
 | **Enable X-A-B** | 依次按下 X、A、B 各 100ms，间隔 150ms，与 CLI 一致。 |
 | **Emergency stop** | 发送带 `request_id` 的 `stop {status:"request"}` 并等待 `stopped/failed`。 |
 | **Clear stop** | 发送 `stop {status:"clear"}`；之后需重新获取控制。 |
-| **Release** | 先发中立帧，再发 `lease.release`。 |
+| **Release** | 先发中立帧与 `lease.release`，再最多等待 2s 回执，确保该回执不会被后续 acquire 误认。 |
+| **导出遥测** | 把缓存历史序列化为 JSON Lines 并以文本方式分享。 |
 
-> 急停弹窗明确说明回执只确认**软件停止**，不代表电机断电或物理急停。
+> 急停弹窗明确说明回执只确认**软件停止**，不代表电机断电或物理急停。方向键与摇杆互斥：两者不会同时驱动机器人。
 
 <div align="right">
 
@@ -194,7 +197,11 @@ rp-server-pair code
 
 ## 🧰 构建与测试
 
-前置条件：JDK 17、Android SDK Platform 37、Build Tools 37，并配置 `ANDROID_HOME` / `ANDROID_SDK_ROOT`。
+前置条件：JDK 17+（CI 使用 21，字节码目标为 17）、来自预览通道的 Android SDK Platform `platforms;android-37.2`、Build Tools `37.0.0`，并配置 `ANDROID_HOME` / `ANDROID_SDK_ROOT`。
+
+```bash
+sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
+```
 
 ```bash
 # 1. 协议层单测
@@ -218,9 +225,20 @@ rp-server-pair code
 ./gradlew :app:installDebug
 ```
 
-覆盖率校验会让构建失败：`:protocol` 全指标强制 100%，`:roboparty-client` 与 `:app` 对 JVM 可测代码强制行/方法/类 100%。Android 适配层（Keystore、DataStore、OkHttp/TLS）与 Compose 界面不计入统计，属于 instrumentation 测试范围。分支计数仍会包含编译器生成的协程恢复分支，其 `default` 分支不可达。
+覆盖率校验会让构建失败。`:protocol` 全指标强制 100%；`:roboparty-client` 与 `:app` 在显式包含清单上强制行/方法/类 100%，而不是"所有 JVM 可测代码"：
 
-Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin；不要重新添加旧版 `org.jetbrains.kotlin.android` 插件。
+| 模块 | 纳入门禁的类 | 排除（需真机/模拟器） |
+|---|---|---|
+| `:roboparty-client` | `PairingUriParser`、`ChallengeAuth`、`RobotConnectionConfig`、`PairedRobot`、`TlsPinTrust`、`PairingRepository`、`RobotSession` | `RobotClient`、`SecureTokenStore`、`RobotPreferences`、`OkHttpWssTransport`、`AndroidAppKeyProvider`、`PinnedTrustManager` |
+| `:app` | `MainViewModel`、`RenderThrottle`、`TelemetryExport`、`TelemetryFormatting` | 所有 Compose 界面与组件、`ui/theme`、`di`、`MainActivity`、Hilt 生成类 |
+
+被排除的适配层由 instrumentation 测试覆盖：
+
+```bash
+./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
+```
+
+Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android 模块依赖 AGP 9 内置 Kotlin；不要重新添加旧版 `org.jetbrains.kotlin.android` 插件。
 
 <div align="right">
 
@@ -262,15 +280,15 @@ Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin
 
 ## 🐋 会话运行时
 
-`RobotSession` 在整个控制会话中持有一个 WebSocket。它通过 `StateFlow` 暴露 `state`、`telemetry` 与 `lastError`，并运行三个协作 job：
+`RobotSession` 在整个控制会话中持有一个 WebSocket。它通过 `StateFlow` 暴露 `state`、`telemetry`、`telemetryHistory` 与 `lastError`，并运行三个协作 job：
 
 | Job | 间隔 | 职责 |
 |---|---|---|
 | inbound | 事件驱动 | 解码服务端事件、更新状态/遥测并唤醒响应等待者。 |
-| heartbeat | `1s` | 续期 3000ms 租约 TTL。 |
-| input refresh | `20Hz` | 发送最新 `ControlInput` 帧；释放时发送中立帧。 |
+| heartbeat | `ttl / 3`（默认 3000ms 时为 1s） | 续期服务端通告的租约 TTL。 |
+| input refresh | `input_timeout / 10`（默认 500ms 时为 20Hz） | 发送最新 `ControlInput` 帧；释放时发送中立帧。 |
 
-响应等待会把不匹配的消息重新入队，因此高频遥测不会破坏 `auth_result`、`challenge`、`lease` 或 `stop` 的关联。
+响应等待会把不匹配的消息重新入队，因此高频遥测不会破坏 `auth_result`、`challenge`、`lease` 或 `stop` 的关联。多个请求可同时挂起：急停不再与租约获取相互覆盖。`lease` 回执只有状态为 `acquired` 时才被当作授权。
 
 <div align="right">
 
@@ -295,12 +313,13 @@ Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin
 
 ## 🧠 遥测与 UI 状态
 
-`RobotSession` 在单个 `TelemetrySnapshot` 中保留最新的 `battery`、`imu` 与 `motors` 帧。UI 将渲染节流到约 5–10Hz，避免 50Hz 的 IMU/电池推送造成过度重组。
+`RobotSession` 在单个 `TelemetrySnapshot` 中保留最新的 `battery`、`imu` 与 `motors` 帧，并把每一帧追加到有界历史（每类 300 帧）。`MainViewModel` 用时间戳门控把渲染限制为每 100ms 最多一次，因此 50Hz 的 IMU/电池推送不会造成每秒 50 次重组。缓存的历史可从控制页导出为 JSON Lines。
 
 | Flow | 消费者 |
 |---|---|
 | `state` | 状态卡片、租约按钮与错误提示。 |
 | `telemetry` | `TelemetryPanel` 的电量/IMU/电机摘要。 |
+| `telemetryHistory` | 导出动作与帧计数。 |
 | `lastError` | 错误提示与停止诊断。 |
 
 客户端不持久化任何服务端状态。rp_server 持有策略、状态与租约仲裁；应用只持有实时会话状态。
@@ -342,7 +361,9 @@ Android 客户端逐字段对齐 `json_gateway.py` 与 `roboparty_cli/protocol.p
 | `stop` | client → server | `status`, `request_id` |
 | `lease` / `stop` / `error` / 遥测 | server → client | 状态、回执或传感器载荷 |
 
-> JSON 模式只暴露 `json_gateway.py` 支持的按钮：`btn_a/b/x/y/lb/rb/lt/rt` 与 `dpad_up/down/left/right`。
+> JSON 模式只暴露 `json_gateway.py` 支持的按钮：`btn_a/b/x/y/lb/rb/lt/rt` 与 `dpad_up/down/left/right` —— 与 `roboparty_cli` 在 `/ws-json` 上接受的 12 个按钮一致。
+>
+> CLI 的其余命令面只存在于 protobuf `/ws` 传输，本客户端未实现：`policy start/stop`、`reset`（admin 权限）、`skill_action`，以及额外的 `ls`/`rs`/`start`/`select`/`mode` 按钮（`roboparty_cli` 在 JSON 路径上同样会为它们抛出 `ProtoDependencyError`）。
 
 <div align="right">
 
@@ -359,7 +380,9 @@ Android 客户端逐字段对齐 `json_gateway.py` 与 `roboparty_cli/protocol.p
 # 输出：client/build/outputs/aar/roboparty-client-release.aar
 ```
 
-AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRobot`、`TelemetrySnapshot` 以及协议模型。示例 `:app` 模块演示 Hilt 接线与 Compose 集成。
+AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRobot`、`TelemetrySnapshot`、`TelemetryFrame` 以及协议模型。示例 `:app` 模块演示 Hilt 接线与 Compose 集成。
+
+每次发布都会把 AAR 以 `roboparty-client-<version>.aar` 与 APK 一并发布，并附带 `SHA256SUMS.txt`，使用方无需自行构建即可下载。
 
 <div align="right">
 
@@ -389,8 +412,8 @@ AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRob
 |---|---|---|
 | transport | `/ws-json` | 二进制 `/ws` 有意暂缓。 |
 | TLS | 必需 | 远程明文控制永不被接受。 |
-| 租约 TTL | `3000ms` | 由 1s heartbeat 续期。 |
-| 输入新鲜度 | `500ms` | 仅由 20Hz 控制帧续期。 |
+| 租约 TTL | `3000ms`（服务端默认） | 取自 `lease` 帧；heartbeat 按 `ttl / 3` 续期。 |
+| 输入新鲜度 | `500ms`（服务端默认） | 取自 `input_timeout_ms`；控制帧按 `input_timeout / 10` 发送。 |
 | 停止 | 软件回执 | 报告 `stopped/failed/cleared`，不宣称物理状态。 |
 
 ### `lease/safety enforcement`

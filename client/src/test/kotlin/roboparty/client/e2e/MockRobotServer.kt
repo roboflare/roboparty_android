@@ -62,6 +62,19 @@ class MockRobotServer(
     @Volatile
     var stopStatus = "stopped"
 
+    /** Overrides for pairing-endpoint tests; null keeps the default happy-path body. */
+    @Volatile
+    var identityStatus = 200
+
+    @Volatile
+    var identityBody: String? = null
+
+    @Volatile
+    var registerStatus = 200
+
+    @Volatile
+    var registerBody: String? = null
+
     init {
         val held = HeldCertificate.Builder()
             .commonName("mock-rp-server")
@@ -149,11 +162,14 @@ class MockRobotServer(
                 MockResponse().withWebSocketUpgrade(RobotSocket(request.getHeader("Authorization")))
             }
 
-            "/identity" -> jsonResponse(identityJson())
+            "/identity" -> jsonResponse(identityBody ?: identityJson(), identityStatus)
 
             "/pair/register" -> {
                 registerBodies += request.body.readUtf8()
-                jsonResponse("""{"ok":true,"appKeyId":"app-key-e2e","replaced":["stale-key"]}""")
+                jsonResponse(
+                    registerBody ?: DEFAULT_REGISTER_JSON,
+                    registerStatus,
+                )
             }
 
             else -> MockResponse().setResponseCode(404)
@@ -170,7 +186,8 @@ class MockRobotServer(
         put("features", jsonArrayOf("telemetry", "stop-receipt-v2"))
     }.toString()
 
-    private fun jsonResponse(body: String): MockResponse = MockResponse()
+    private fun jsonResponse(body: String, status: Int = 200): MockResponse = MockResponse()
+        .setResponseCode(status)
         .setHeader("Content-Type", "application/json")
         .setBody(body)
 
@@ -291,6 +308,7 @@ class MockRobotServer(
         const val WS_PATH = "/ws-json"
         const val CHALLENGE_CODE = "challenge-e2e"
         const val SESSION_TOKEN = "e2e-session-token"
+        const val DEFAULT_REGISTER_JSON = """{"ok":true,"appKeyId":"app-key-e2e","replaced":["stale-key"]}"""
     }
 }
 

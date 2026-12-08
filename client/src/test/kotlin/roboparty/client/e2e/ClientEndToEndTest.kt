@@ -14,10 +14,13 @@ import roboparty.client.SessionPhase
 import roboparty.client.TlsPinTrust
 import roboparty.protocol.ControlInput
 import roboparty.protocol.GameButton
+import roboparty.protocol.LeaseBusyException
 import java.security.KeyPairGenerator
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -87,6 +90,14 @@ class ClientEndToEndTest {
                     val neutral = robot.frames("control").last()
                     assertEquals(0.0, neutral["left_stick_x"]!!.jsonPrimitive.content.toDouble(), 0.001)
 
+                    // Another operator owns the robot now: the client must report CONTROL_BUSY
+                    // instead of reusing the previous release receipt as an acquire grant.
+                    robot.leaseStatus = "busy"
+                    val busy = runCatching { session.acquire() }.exceptionOrNull()
+                    assertIs<LeaseBusyException>(busy)
+                    assertEquals(SessionPhase.LEASE_PENDING, session.state.value.phase)
+
+                    robot.leaseStatus = "acquired"
                     session.acquire()
                     assertEquals(SessionPhase.LEASED, session.state.value.phase)
                     val ack = session.requestStop()
@@ -97,6 +108,32 @@ class ClientEndToEndTest {
                     session.close()
                 }
                 assertEquals(SessionPhase.DISCONNECTED, session.state.value.phase)
+            }
+        }
+    }
+
+    @Test
+    fun `release receipt is never reused as an acquire grant`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val config = RobotConnectionConfig(host = "localhost", port = robot.port)
+                val session = RobotSession(config, robot.pinHex, appKey)
+                try {
+                    session.connect()
+                    session.acquire()
+                    assertEquals(SessionPhase.LEASED, session.state.value.phase)
+
+                    // `released` answers a release, never an acquire. Keeping the server on
+                    // that status must leave the client unleased instead of granting control.
+                    robot.leaseStatus = "released"
+                    session.release()
+                    val error = runCatching { session.acquire() }.exceptionOrNull()
+                    assertNotNull(error, "acquire must not succeed on a released receipt")
+                    assertTrue(session.state.value.phase != SessionPhase.LEASED)
+                } finally {
+                    session.close()
+                }
             }
         }
     }

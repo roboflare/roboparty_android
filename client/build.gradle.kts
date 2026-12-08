@@ -63,6 +63,9 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.okhttp.tls)
+
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
 }
 
 val debugClassesDir = layout.buildDirectory
@@ -79,6 +82,7 @@ val coverageClasses = files(
             "**/RobotConnectionConfig*",
             "**/PairedRobot*",
             "**/TlsPinTrust*",
+            "**/PairingRepository*",
             "**/RobotSession*",
         )
         exclude(
@@ -113,6 +117,14 @@ tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
         rule {
             limit {
                 counter = "LINE"
+                minimum = "1.000".toBigDecimal()
+            }
+            limit {
+                counter = "METHOD"
+                minimum = "1.000".toBigDecimal()
+            }
+            limit {
+                counter = "CLASS"
                 minimum = "1.000".toBigDecimal()
             }
         }

@@ -1,8 +1,11 @@
 package roboparty.client
 
 import android.content.Context
+import kotlinx.coroutines.TimeoutCancellationException
 import roboparty.protocol.AuthException
 import roboparty.protocol.ProtocolException
+import roboparty.protocol.RobopartyException
+import roboparty.protocol.TransportException
 
 class RobotClient(
     context: Context,
@@ -19,7 +22,8 @@ class RobotClient(
         val repository = PairingRepository(config, payload.tlsSpkiSha256.orEmpty())
         val identity = repository.fetchIdentity()
 
-        val observedTlsPin = identity.tlsSpkiSha256
+        // `spkiSha256` is the legacy field name older rp_server builds emit.
+        val observedTlsPin = identity.tlsSpkiSha256 ?: identity.spkiSha256
             ?: throw ProtocolException("robot identity has no tlsSpkiSha256")
         if (TlsPinTrust.normalise(observedTlsPin) != TlsPinTrust.normalise(payload.tlsSpkiSha256.orEmpty())) {
             throw ProtocolException("pairing URI TLS pin does not match robot identity")
@@ -61,25 +65,41 @@ class RobotClient(
             serviceToken = serviceToken,
         )
         val pin = saved.tlsSpkiSha256
-        val initialToken = serviceToken ?: tokenStore.load()
+        val cached = if (serviceToken.isNullOrBlank()) tokenStore.load() else null
+        val initialToken = serviceToken?.takeIf { it.isNotBlank() } ?: cached
 
         val first = RobotSession(config, pin, appKey)
-        try {
-            first.connect(initialToken)
+        val attempt = runCatching { first.connect(initialToken) }
+        if (attempt.isSuccess) {
             first.sessionToken?.let { tokenStore.save(it) }
             return first
-        } catch (error: AuthException) {
-            if (initialToken.isNullOrBlank()) throw error
-            first.close()
         }
+        first.close()
+
+        val error = attempt.exceptionOrNull() ?: TransportException("connection failed")
+        if (initialToken.isNullOrBlank()) throw error
+        // An expired cached token can be rejected either with an auth error or by the
+        // server dropping the socket; both must fall back to challenge auth.
+        val retryable = error is AuthException ||
+            error is TransportException ||
+            error is TimeoutCancellationException ||
+            (error is RobopartyException && error.code == "AUTH_FAILED")
+        if (!retryable) throw error
+        if (cached != null) tokenStore.clear()
 
         val fallback = RobotSession(config, pin, appKey)
-        fallback.connect(null)
+        try {
+            fallback.connect(null)
+        } catch (fallbackError: Throwable) {
+            if (cached != null) tokenStore.clear()
+            throw fallbackError
+        }
         fallback.sessionToken?.let { tokenStore.save(it) }
         return fallback
     }
 
     override suspend fun clear() {
         tokenStore.clear()
+        preferences.clear()
     }
 }

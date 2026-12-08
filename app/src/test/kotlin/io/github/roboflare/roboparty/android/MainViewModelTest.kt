@@ -10,13 +10,17 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import roboparty.client.PairedRobot
 import roboparty.client.RobotGateway
 import roboparty.client.RobotSessionApi
 import roboparty.client.SessionPhase
 import roboparty.client.SessionState
+import roboparty.client.TelemetryFrame
 import roboparty.client.TelemetrySnapshot
 import roboparty.protocol.ControlInput
+import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.StopAck
 import kotlin.test.AfterTest
@@ -41,11 +45,13 @@ private fun sampleRobot(host: String = "robot.local", port: Int = 9000) = Paired
 private class FakeSession : RobotSessionApi {
     override val state = MutableStateFlow(SessionState())
     override val telemetry = MutableStateFlow(TelemetrySnapshot())
+    override val telemetryHistory = MutableStateFlow<List<TelemetryFrame>>(emptyList())
     override val lastError = MutableStateFlow<String?>(null)
     override var sessionToken: String? = null
 
     val calls = mutableListOf<String>()
     val inputs = mutableListOf<ControlInput>()
+    val moves = mutableListOf<Direction>()
     var failure: Throwable? = null
 
     override suspend fun connect(bearerToken: String?) {
@@ -101,6 +107,10 @@ private class FakeSession : RobotSessionApi {
 
     override fun updateInput(input: ControlInput) {
         inputs += input
+    }
+
+    override fun move(direction: Direction, speed: Float) {
+        moves += direction
     }
 }
 
@@ -234,6 +244,24 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `showPair releases a live lease before leaving control`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        session.state.value = SessionState(phase = SessionPhase.LEASED, leased = true)
+        advanceUntilIdle()
+
+        viewModel.actions().onShowPair()
+        advanceUntilIdle()
+
+        assertEquals(AppScreen.PAIR, viewModel.uiState.value.screen)
+        assertTrue(session.calls.contains("release"))
+    }
+
+    @Test
     fun `pair failure reports error message`() = runTest(dispatcher) {
         val gateway = FakeGateway().apply { failure = IllegalStateException("boom") }
         val viewModel = MainViewModel(gateway)
@@ -355,6 +383,9 @@ class MainViewModelTest {
             detail = "leased",
             protocolVersion = 2,
             features = listOf("control"),
+            leased = true,
+            leaseStatus = "acquired",
+            leaseTtlMs = 3_000L,
         )
         session.telemetry.value = TelemetrySnapshot(updatedAtMs = 42L)
         session.lastError.value = "UART: timeout"
@@ -365,6 +396,8 @@ class MainViewModelTest {
         assertEquals("leased", state.phaseDetail)
         assertEquals(2, state.protocolVersion)
         assertEquals(listOf("control"), state.features)
+        assertEquals("acquired", state.leaseStatus)
+        assertEquals(3_000L, state.leaseTtlMs)
         assertEquals(42L, state.telemetry.updatedAtMs)
         assertEquals("UART: timeout", state.lastError)
     }
@@ -486,5 +519,100 @@ class MainViewModelTest {
 
         assertEquals("暂无遥测", viewModel.telemetrySnapshot)
         assertEquals("暂无遥测", TelemetryFormatting.summary(viewModel.uiState.value.telemetry))
+    }
+
+    @Test
+    fun `clear credentials closes session and resets pairing`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val gateway = FakeGateway().apply { saved = sampleRobot(); this.session = session }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onClearCredentials()
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.clearCalls)
+        assertTrue(session.calls.contains("close"))
+        val state = viewModel.uiState.value
+        assertNull(state.paired)
+        assertEquals(AppScreen.PAIR, state.screen)
+        assertEquals(SessionPhase.DISCONNECTED, state.phase)
+        assertEquals("已清除凭据，请重新配对", state.message)
+    }
+
+    @Test
+    fun `direction commands update input and forward to session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onDirection(Direction.FORWARD)
+
+        val input = viewModel.uiState.value.input
+        assertEquals(0f, input.leftStickX)
+        assertEquals(0f, input.leftStickY)
+        assertEquals(-1f, input.rightStickY)
+        assertEquals(listOf(Direction.FORWARD), session.moves)
+    }
+
+    @Test
+    fun `joystick clears the right stick axes`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        viewModel.actions().onDirection(Direction.RIGHT)
+        viewModel.actions().onJoystick(0.25f, 0.5f)
+
+        val input = viewModel.uiState.value.input
+        assertEquals(0f, input.rightStickX)
+        assertEquals(0f, input.rightStickY)
+        assertEquals(0.25f, input.leftStickX)
+    }
+
+    @Test
+    fun `telemetry history renders and exports as json lines`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        session.telemetryHistory.value = listOf(
+            TelemetryFrame("battery", JsonObject(mapOf("soc" to JsonPrimitive(0.5))), 7L),
+        )
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.telemetryFrames.size)
+
+        viewModel.actions().onExportTelemetry()
+        val payload = viewModel.uiState.value.exportPayload.orEmpty()
+        assertTrue(payload.contains("\"type\":\"battery\""))
+        assertTrue(payload.contains("\"receivedAtMs\":7"))
+
+        viewModel.actions().onExportHandled()
+        assertNull(viewModel.uiState.value.exportPayload)
+    }
+
+    @Test
+    fun `export without frames reports an empty payload`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        viewModel.actions().onExportTelemetry()
+
+        assertEquals("", viewModel.uiState.value.exportPayload)
+        assertEquals("没有可导出的遥测帧", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `render throttle drops frames inside the interval`() {
+        val throttle = RenderThrottle(100)
+
+        assertTrue(throttle.shouldRender(1_000))
+        assertFalse(throttle.shouldRender(1_050))
+        assertTrue(throttle.shouldRender(1_100))
     }
 }

@@ -1,7 +1,10 @@
 package roboparty.client
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -18,6 +21,7 @@ import roboparty.protocol.AuthException
 import roboparty.protocol.AuthResult
 import roboparty.protocol.Challenge
 import roboparty.protocol.ControlInput
+import roboparty.protocol.Direction
 import roboparty.protocol.ErrorEvent
 import roboparty.protocol.GameButton
 import roboparty.protocol.LeaseBusyException
@@ -119,6 +123,10 @@ private fun newSession(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
+private fun <T> TestScope.detached(block: suspend CoroutineScope.() -> T): Deferred<T> =
+    CoroutineScope(coroutineContext + SupervisorJob()).async(block = block)
+
+@OptIn(ExperimentalCoroutinesApi::class)
 private suspend fun TestScope.connectWithBearer(
     session: RobotSession,
     transport: FakeTransport,
@@ -182,6 +190,10 @@ private fun RobotSession.setLeasedForTest(value: Boolean) {
     field.isAccessible = true
     field.setBoolean(this, value)
 }
+
+private fun lastControlFrame(transport: FakeTransport): JsonObject = transport.sent
+    .map { it.asJsonObject() }
+    .last { it.getValue("type").jsonPrimitive.content == "control" }
 
 private fun RobotSession.setHeartbeatJobForTest(job: Job?) {
     val field = RobotSession::class.java.getDeclaredField("heartbeatJob")
@@ -254,12 +266,12 @@ class RobotSessionTest {
         val noKeySession = newSession(testScheduler, noKeyTransport, appKey = null)
         val noKeyError = failureOf(testScheduler) { noKeySession.connect(" ") }
         assertIs<AuthException>(noKeyError)
-        assertEquals("AUTH_REQUIRED", (noKeyError as AuthException).code)
+        assertEquals("AUTH_REQUIRED", noKeyError.code)
         noKeySession.close()
 
         val failedTransport = FakeTransport()
         val failedSession = newSession(testScheduler, failedTransport)
-        val failedJob = async(SupervisorJob()) {
+        val failedJob = detached {
             failedSession.connect("token")
         }
         testScheduler.runCurrent()
@@ -270,7 +282,7 @@ class RobotSessionTest {
 
         val missingTokenTransport = FakeTransport()
         val missingTokenSession = newSession(testScheduler, missingTokenTransport)
-        val missingTokenJob = async(SupervisorJob()) { missingTokenSession.connect("token") }
+        val missingTokenJob = detached { missingTokenSession.connect("token") }
         testScheduler.runCurrent()
         missingTokenTransport.emit(ServerEvent.AuthResultEvent(authResult(token = null)))
         testScheduler.runCurrent()
@@ -279,7 +291,7 @@ class RobotSessionTest {
 
         val noVersionTransport = FakeTransport()
         val noVersionSession = newSession(testScheduler, noVersionTransport)
-        val noVersionJob = async(SupervisorJob()) { noVersionSession.connect("token") }
+        val noVersionJob = detached { noVersionSession.connect("token") }
         testScheduler.runCurrent()
         noVersionTransport.emit(ServerEvent.AuthResultEvent(authResult(version = null)))
         testScheduler.runCurrent()
@@ -288,7 +300,7 @@ class RobotSessionTest {
 
         val oldVersionTransport = FakeTransport()
         val oldVersionSession = newSession(testScheduler, oldVersionTransport)
-        val oldVersionJob = async(SupervisorJob()) { oldVersionSession.connect("token") }
+        val oldVersionJob = detached { oldVersionSession.connect("token") }
         testScheduler.runCurrent()
         oldVersionTransport.emit(ServerEvent.AuthResultEvent(authResult(version = 1)))
         testScheduler.runCurrent()
@@ -308,7 +320,7 @@ class RobotSessionTest {
 
         val errorTransport = FakeTransport()
         val errorSession = newSession(testScheduler, errorTransport, appKey = null)
-        val errorJob = async(SupervisorJob()) { errorSession.connect("token") }
+        val errorJob = detached { errorSession.connect("token") }
         testScheduler.runCurrent()
         errorTransport.emit(ServerEvent.ErrorServerEvent(ErrorEvent("UNAUTHORIZED", "bad token")))
         testScheduler.runCurrent()
@@ -338,7 +350,7 @@ class RobotSessionTest {
 
         val waitingTransport = FakeTransport()
         val waitingSession = newSession(testScheduler, waitingTransport, appKey = null)
-        val waitingJob = async(SupervisorJob()) { waitingSession.connect("token") }
+        val waitingJob = detached { waitingSession.connect("token") }
         testScheduler.runCurrent()
         waitingTransport.fail(IOException("dropped"))
         testScheduler.runCurrent()
@@ -356,19 +368,19 @@ class RobotSessionTest {
         val session = newSession(testScheduler, transport)
         connectWithBearer(session, transport, testScheduler)
 
-        val busyJob = async(SupervisorJob()) { session.acquire() }
+        val busyJob = detached { session.acquire() }
         testScheduler.runCurrent()
         transport.emit(ServerEvent.LeaseEvent(LeaseState("BUSY")))
         testScheduler.runCurrent()
         assertIs<LeaseBusyException>(assertFailsWith<Throwable> { busyJob.await() })
 
-        val stoppedJob = async(SupervisorJob()) { session.acquire() }
+        val stoppedJob = detached { session.acquire() }
         testScheduler.runCurrent()
         transport.emit(ServerEvent.LeaseEvent(LeaseState("STOPPED")))
         testScheduler.runCurrent()
         assertIs<StoppedException>(assertFailsWith<Throwable> { stoppedJob.await() })
 
-        val unexpectedJob = async(SupervisorJob()) { session.acquire() }
+        val unexpectedJob = detached { session.acquire() }
         testScheduler.runCurrent()
         transport.emit(ServerEvent.LeaseEvent(LeaseState("denied")))
         testScheduler.runCurrent()
@@ -533,7 +545,7 @@ class RobotSessionTest {
         acquireLease(session, transport, testScheduler)
         session.stopInput(sendNeutral = false)
 
-        val stopJob = async(SupervisorJob()) { session.requestStop() }
+        val stopJob = detached { session.requestStop() }
         testScheduler.runCurrent()
         val requestId = transport.lastJson().getValue("request_id").jsonPrimitive.content
         assertEquals("request", transport.lastJson().getValue("status").jsonPrimitive.content)
@@ -609,7 +621,7 @@ class RobotSessionTest {
     fun `auth failure without reason and error event fallbacks`() = runTest {
         val transport = FakeTransport()
         val session = newSession(testScheduler, transport)
-        val job = async(SupervisorJob()) { session.connect("token") }
+        val job = detached { session.connect("token") }
         testScheduler.runCurrent()
         transport.emit(ServerEvent.AuthResultEvent(authResult(ok = false, reason = null)))
         testScheduler.runCurrent()
@@ -635,7 +647,7 @@ class RobotSessionTest {
         acquireLease(session, transport, testScheduler)
         session.stopInput(sendNeutral = false)
 
-        val failedJob = async(SupervisorJob()) { session.requestStop() }
+        val failedJob = detached { session.requestStop() }
         testScheduler.runCurrent()
         val failedRequestId = transport.lastJson().getValue("request_id").jsonPrimitive.content
         transport.emit(ServerEvent.StopEvent(StopAck(status = "failed", request_id = failedRequestId)))
@@ -644,14 +656,14 @@ class RobotSessionTest {
         assertIs<StopFailedException>(error)
         assertEquals("stop failed", error.message)
 
-        val successJob = async(SupervisorJob()) { session.requestStop() }
+        val successJob = detached { session.requestStop() }
         testScheduler.runCurrent()
         transport.emit(ServerEvent.StopEvent(StopAck(status = "stopped", request_id = null)))
         testScheduler.runCurrent()
         successJob.await()
         assertEquals(SessionPhase.STOPPED, session.state.value.phase)
 
-        val clearJob = async(SupervisorJob()) { session.clearStop() }
+        val clearJob = detached { session.clearStop() }
         testScheduler.runCurrent()
         val clearRequestId = transport.lastJson().getValue("request_id").jsonPrimitive.content
         transport.emit(ServerEvent.StopEvent(StopAck(status = "stopped", request_id = clearRequestId)))
@@ -662,25 +674,158 @@ class RobotSessionTest {
     }
 
     @Test
-    fun `concurrent waiters rejected and null lease status ignored`() = runTest {
+    fun `concurrent waiters both resolve and null lease status is ignored`() = runTest {
         val transport = FakeTransport()
         val session = newSession(testScheduler, transport)
         connectWithBearer(session, transport, testScheduler)
 
-        val first = async(SupervisorJob()) { session.acquire() }
+        val first = detached { session.acquire() }
         testScheduler.runCurrent()
-        val second = async(SupervisorJob()) { session.acquire() }
+        val stopJob = detached { session.requestStop() }
         testScheduler.runCurrent()
-        val error = assertFailsWith<Throwable> { second.await() }
-        assertIs<IllegalStateException>(error)
-        assertEquals("only one response waiter is supported at a time", error.message)
 
-        transport.emit(ServerEvent.LeaseEvent(LeaseState("acquired")))
+        transport.emit(ServerEvent.LeaseEvent(LeaseState("acquired", 3000L, 500L)))
         testScheduler.runCurrent()
         first.await()
+        assertEquals(SessionPhase.LEASED, session.state.value.phase)
+
+        val requestId = transport.sent
+            .map { it.asJsonObject() }
+            .last { it.getValue("type").jsonPrimitive.content == "stop" }
+            .getValue("request_id").jsonPrimitive.content
+        transport.emit(ServerEvent.StopEvent(StopAck(status = "stopped", request_id = requestId)))
+        testScheduler.runCurrent()
+        stopJob.await()
+        assertEquals(SessionPhase.STOPPED, session.state.value.phase)
+
         transport.emit(ServerEvent.LeaseEvent(LeaseState()))
         testScheduler.runCurrent()
-        assertEquals(SessionPhase.LEASED, session.state.value.phase)
+        assertEquals(SessionPhase.STOPPED, session.state.value.phase)
+        session.close()
+    }
+
+    @Test
+    fun `released status is not accepted as an acquire grant`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+
+        val job = detached { session.acquire() }
+        testScheduler.runCurrent()
+        transport.emit(ServerEvent.LeaseEvent(LeaseState("released")))
+        testScheduler.runCurrent()
+
+        assertIs<TimeoutCancellationException>(assertFailsWith<Throwable> { job.await() })
+        assertTrue(session.state.value.phase != SessionPhase.LEASED)
+        assertTrue(!session.state.value.leased)
+        session.close()
+    }
+
+    @Test
+    fun `lease ttl and input timeout drive the loops`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+
+        val job = launch { session.acquire() }
+        testScheduler.runCurrent()
+        transport.emit(ServerEvent.LeaseEvent(LeaseState("acquired", ttl_ms = 600L, input_timeout_ms = 200L)))
+        testScheduler.runCurrent()
+        job.join()
+
+        assertEquals(600L, session.state.value.leaseTtlMs)
+        assertEquals(200L, session.state.value.inputTimeoutMs)
+
+        val before = transport.types().count { it == "heartbeat" }
+        testScheduler.advanceTimeBy(200)
+        testScheduler.runCurrent()
+        assertEquals(before + 1, transport.types().count { it == "heartbeat" })
+        session.close()
+    }
+
+    @Test
+    fun `telemetry history keeps a bounded window per type`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+
+        repeat(305) { index ->
+            transport.emit(
+                ServerEvent.TelemetryServerEvent(
+                    TelemetryEvent("battery", JsonObject(mapOf("i" to JsonPrimitive(index))))
+                )
+            )
+        }
+        transport.emit(
+            ServerEvent.TelemetryServerEvent(TelemetryEvent("imu", JsonObject(mapOf("q" to JsonPrimitive(1)))))
+        )
+        testScheduler.runCurrent()
+
+        assertEquals(300, session.telemetryHistory.value.count { it.type == "battery" })
+        assertEquals(1, session.telemetryHistory.value.count { it.type == "imu" })
+        assertEquals(301, session.telemetryHistory.value.size)
+        session.close()
+    }
+
+    @Test
+    fun `move writes the right stick and clears the joystick axes`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+
+        session.updateInput(ControlInput(leftStickX = 0.5f, leftStickY = -0.5f))
+        session.move(Direction.FORWARD)
+        testScheduler.runCurrent()
+        assertTrue(transport.types().none { it == "control" })
+
+        acquireLease(session, transport, testScheduler)
+        session.updateInput(ControlInput(leftStickX = 0.5f, leftStickY = -0.5f))
+        testScheduler.runCurrent()
+        session.move(Direction.FORWARD)
+        testScheduler.advanceTimeBy(60)
+        testScheduler.runCurrent()
+
+        val forward = lastControlFrame(transport)
+        assertEquals(0.0, forward.getValue("left_stick_x").jsonPrimitive.content.toDouble(), 0.001)
+        assertEquals(0.0, forward.getValue("left_stick_y").jsonPrimitive.content.toDouble(), 0.001)
+        assertEquals(-1.0, forward.getValue("right_stick_y").jsonPrimitive.content.toDouble(), 0.001)
+
+        session.move(Direction.RIGHT, speed = 0.5f)
+        testScheduler.advanceTimeBy(60)
+        testScheduler.runCurrent()
+        val right = lastControlFrame(transport)
+        assertEquals(0.5, right.getValue("right_stick_x").jsonPrimitive.content.toDouble(), 0.001)
+        assertEquals(0.0, right.getValue("right_stick_y").jsonPrimitive.content.toDouble(), 0.001)
+
+        session.move(Direction.STOP)
+        testScheduler.advanceTimeBy(60)
+        testScheduler.runCurrent()
+        val stopped = lastControlFrame(transport)
+        assertEquals(0.0, stopped.getValue("right_stick_x").jsonPrimitive.content.toDouble(), 0.001)
+        assertEquals(0.0, stopped.getValue("right_stick_y").jsonPrimitive.content.toDouble(), 0.001)
+        session.close()
+    }
+
+    @Test
+    fun `press button keeps an already held button pressed`() = runTest {
+        val transport = FakeTransport()
+        val session = newSession(testScheduler, transport)
+        connectWithBearer(session, transport, testScheduler)
+        acquireLease(session, transport, testScheduler)
+
+        session.updateInput(ControlInput(buttons = setOf(GameButton.A)))
+        testScheduler.runCurrent()
+        val before = transport.sent.size
+        session.pressButton(GameButton.A, holdMs = 0)
+
+        val pressed = transport.sent[before].asJsonObject()
+        val restored = transport.sent[before + 1].asJsonObject()
+        assertEquals(true, pressed.getValue("btn_a").jsonPrimitive.content.toBoolean())
+        assertEquals(true, restored.getValue("btn_a").jsonPrimitive.content.toBoolean())
+
+        testScheduler.advanceTimeBy(60)
+        testScheduler.runCurrent()
+        assertEquals(true, lastControlFrame(transport).getValue("btn_a").jsonPrimitive.content.toBoolean())
         session.close()
     }
 
