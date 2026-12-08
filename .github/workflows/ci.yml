@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The project compiles against the Android 17 preview platform.
+  ANDROID_PLATFORM: platforms;android-37.2
+  BUILD_TOOLS: build-tools;37.0.0
+
+jobs:
+  coverage:
+    name: Coverage gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install preview SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --channel=3 "$ANDROID_PLATFORM" "$BUILD_TOOLS"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: |
+          ./gradlew --console=plain \
+            :protocol:test \
+            :roboparty-client:testDebugUnitTest \
+            :app:testDebugUnitTest
+
+      - name: Generate JaCoCo reports
+        run: |
+          ./gradlew --console=plain \
+            :protocol:jacocoTestReport \
+            :roboparty-client:jacocoTestReport \
+            :app:jacocoTestReport
+
+      - name: Enforce coverage gates
+        run: |
+          ./gradlew --console=plain \
+            :protocol:jacocoTestCoverageVerification \
+            :roboparty-client:jacocoTestCoverageVerification \
+            :app:jacocoTestCoverageVerification
+
+      - name: Upload JaCoCo reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-reports
+          path: |
+            protocol/build/reports/jacoco/
+            client/build/reports/jacoco/
+            app/build/reports/jacoco/
+          if-no-files-found: warn
+
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: |
+            protocol/build/test-results/test/
+            client/build/test-results/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+
+  e2e:
+    name: End-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install preview SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --channel=3 "$ANDROID_PLATFORM" "$BUILD_TOOLS"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run end-to-end suite
+        run: ./gradlew --console=plain :roboparty-client:e2eTest
+
+      - name: Upload e2e results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            client/build/test-results/e2eTest/
+            client/build/reports/tests/e2eTest/
+          if-no-files-found: warn
