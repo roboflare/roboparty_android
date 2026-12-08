@@ -1,2 +1,423 @@
+<div align="center">
+<a name="readme-top"></a>
+
 # roboparty_android
-RoboParty Android
+
+**A Kotlin Android client for RoboParty ROBOTO ORIGIN robots.**
+
+[English](./README.md) · [简体中文](./README_cn.md)
+
+[![][release-shield]][release-link] [![][language-shield]][language-link] [![][license-shield]][license-link] [![][lastcommit-shield]][lastcommit-link]
+<br/>
+</div>
+
+<details>
+<summary><kbd>Table of contents</kbd></summary>
+
+#### TOC
+
+**Get started**
+
+- [✨ Features](#-features)
+- [🏗️ Architecture](#️-architecture)
+- [🧩 Modules](#-modules)
+- [🚀 Quick start](#-quick-start)
+
+**App & build**
+
+- [📱 Pairing flow](#-pairing-flow)
+- [🕹 Control surface](#-control-surface)
+- [🧰 Build and test](#-build-and-test)
+- [🔨 Development](#-development)
+
+**Runtime & protocol**
+
+- [🐋 Session runtime](#-session-runtime)
+- [🌐 WebSocket transport](#-websocket-transport)
+- [🧠 Telemetry & UI state](#-telemetry--ui-state)
+- [♻️ Ownership recovery](#️-ownership-recovery)
+- [🔌 JSON contract](#-json-contract)
+
+**Distribution & governance**
+
+- [📦 AAR client](#-aar-client)
+- [🔏 Trust store security](#-trust-store-security)
+- [🛡️ Governed execution](#️-governed-execution)
+- [📚 Documentation](#-documentation)
+- [📝 License](#-license)
+- [🤝 Engineering conventions](#-engineering-conventions)
+
+</details>
+
+## ✨ Features
+
+`roboparty_android` gives every operator the same control shape as `roboparty_cli` — pair, authenticate, acquire a lease, send framed input, observe telemetry, then release — through a native Android UI:
+
+- 📱 **Native Kotlin client** — greenfield Kotlin implementation with Jetpack Compose, coroutines and `StateFlow`; AGP 9 built-in Kotlin is used for Android modules.
+- 🔏 **Fail-closed security** — pairing URI signature verification, TLS SPKI pinning, Keystore-backed P-256 app keys, challenge-response auth, and no plaintext control.
+- 🎮 **Leased control** — 3s lease TTL, 1s heartbeat, 20Hz input refresh and 500ms input freshness, ported from the CLI session semantics.
+- 🕹 **Complete control surface** — virtual joystick, LT/RT yaw, D-pad, A/B/X/Y/LB/RB, `X → A → B` enable sequence, software stop and clear.
+- 🧠 **Live telemetry** — battery, IMU and motor frames are buffered in `RobotSession` and throttled before rendering.
+- 📦 **Reusable AAR** — `:roboparty-client` packages pairing, transport, protocol and session lifecycle for other Android clients.
+- 🧪 **Protocol tests** — unit tests cover JSON framing, axis/button mapping, error mapping, pairing URI parsing, session flow and telemetry formatting.
+
+> **Compatibility boundary:** WiFi/WSS only. Bluetooth Classic/BLE, legacy `AT+*`, UDP and CAN gamepad paths are intentionally not implemented, and rp_server v2 disables them by default.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🏗️ Architecture
+
+A thin native client over the authoritative `roboparty_rp_server` v2 contract. Compose renders state, `RobotClient` owns pairing and credentials, `RobotSession` owns lease lifecycle, and `protocol` + `OkHttpWssTransport` own framing.
+
+### Tech stack
+
+![roboparty_android architecture](./arch.png)
+
+The diagram shows the layered client: Compose UI, `MainViewModel`, `RobotClient`, the reusable AAR and pure-Kotlin protocol module, then the WSS transport and rp_server. The Android library is the only component that talks to the robot; UI code never constructs raw frames or handles TLS tokens directly.
+
+### Data flow
+
+![roboparty_android data flow](./dataflow.png)
+
+A control frame flows through pin verification, WSS connection, challenge-response or Bearer auth, lease acquisition, 20Hz control refresh, telemetry ingestion and explicit release. `RobotSession` is the single source of truth for ownership, freshness and connection state.
+
+The flow is fail-closed: identity pin verification precedes WSS connection, every control frame requires an active lease plus fresh input, and reconnecting never resumes control automatically.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧩 Modules
+
+| Module | What it is |
+|---|---|
+| **`:protocol`** | Pure Kotlin JVM module: JSON packet builders, axis/button mapping, identity/auth/telemetry models, error types and pairing payload canonicalization. |
+| **`:roboparty-client`** | Android library/AAR in `client/`: pairing, Keystore P-256 keys, TLS pinning, OkHttp WSS transport and the `RobotSession` state machine. |
+| **`:app`** | Jetpack Compose application: pairing screen, control screen, joystick, telemetry panel, Hilt wiring and lifecycle release. |
+
+> **Ownership boundary:** lease TTL is `3000ms` and input freshness is `500ms`. The 1s heartbeat renews ownership only; it never keeps stale joystick input alive.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🚀 Quick start
+
+```bash
+# 1. on the robot: create a v2 pairing code and URI
+rp-server-pair code
+
+# 2. build and install the app (requires Android SDK Platform 37)
+./gradlew :app:assembleDebug
+./gradlew :app:installDebug
+
+# 3. in the app: paste roboparty://pair?data=..., enter host and port
+#    default port is 9000
+
+# 4. connect, acquire control, enable, drive, then release
+#    use the on-screen Control / Acquire / Enable / Joystick / Release buttons
+```
+
+> A remote robot must be paired through the operator-generated URI. The app cannot self-approve pairing, and service tokens are for local development only.
+>
+> Tokens are sent in headers only. They are never placed in URLs, logs or documentation examples.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📱 Pairing flow
+
+| Step | What happens |
+|---|---|
+| `rp-server-pair code` | The operator generates a 6-digit code and a signed `roboparty://pair?data=...` URI on the robot. |
+| Paste URI | `PairingUriParser` decodes base64url JSON, checks version, TTL, TLS pin and device SPKI pin. |
+| Verify identity | `PairingRepository` fetches `GET /identity` over the pinned TLS connection and verifies the Ed25519 signature over the canonical pairing payload. |
+| Register app key | Android Keystore generates a P-256 key; `POST /pair/register` sends `{code, appPublicKey, deviceName}`. |
+| Persist | TLS pin, app key id and robot identity go to DataStore; auth tokens are encrypted with a Keystore-backed AES key. |
+
+> `pairing.single_owner` is enabled by default on rp_server v2: a successful new pairing revokes previous user app keys. The app reports replaced keys in `PairedRobot.replaced`.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🕹 Control surface
+
+| UI control | Wire behavior |
+|---|---|
+| **Connect** | Opens `wss://<host>:9000/ws-json` and completes auth; rejects `protocolVersion < 2`. |
+| **Acquire control** | Sends `{"type":"lease.acquire"}` and waits for the `lease` response. |
+| **Joystick** | Writes `left_stick_x/y`; rp_server mirrors them to `AXIS_RX/RY` while the right stick is centered. |
+| **LT / RT** | Sends analog yaw axes in `[-1, 0]`, with button bits accepted by the gateway. |
+| **D-pad / buttons** | Sends `dpad_*` and `btn_*` booleans; unsupported JSON buttons are not exposed. |
+| **Enable X-A-B** | Presses X, A and B for 100ms each with 150ms gaps, matching the CLI sequence. |
+| **Emergency stop** | Sends `stop {status:"request"}` with a `request_id` and waits for `stopped/failed`. |
+| **Clear stop** | Sends `stop {status:"clear"}`; control must be acquired again afterwards. |
+| **Release** | Sends a neutral frame followed by `lease.release`. |
+
+> The stop dialog explicitly states that the receipt confirms **software** stop only. It is not proof of motor power-off or a physical E-stop.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧰 Build and test
+
+Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOME` / `ANDROID_SDK_ROOT` configured.
+
+```bash
+# 1. protocol unit tests
+./gradlew :protocol:test
+
+# 2. client and app unit tests
+./gradlew :roboparty-client:test :app:testDebugUnitTest
+
+# 3. reusable AAR
+./gradlew :roboparty-client:assembleRelease
+
+# 4. debug APK
+./gradlew :app:assembleDebug
+./gradlew :app:installDebug
+```
+
+The Gradle wrapper is pinned to Gradle 9.6.0. Android modules rely on AGP 9 built-in Kotlin; do not add the legacy `org.jetbrains.kotlin.android` plugin.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔨 Development
+
+- `gradle/libs.versions.toml` is the single source of truth for AGP, Kotlin, Compose, OkHttp, coroutines and test versions.
+- `protocol` has no Android dependencies; keep frame builders pure and unit-testable.
+- `robot-client` owns all network, credential and lifecycle behavior; Compose code consumes `StateFlow` only.
+- Add protocol changes to `protocol/src/test/` and session changes to `client/src/test/`.
+- Do not reintroduce Bluetooth permissions, legacy AT frames or plaintext transport paths.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🐋 Session runtime
+
+`RobotSession` owns one WebSocket for the whole control session. It exposes `state`, `telemetry` and `lastError` as `StateFlow`s and runs three cooperative jobs:
+
+| Job | Interval | Responsibility |
+|---|---|---|
+| inbound | event-driven | Decode server events, update state/telemetry and wake response waiters. |
+| heartbeat | `1s` | Renew the 3000ms lease TTL. |
+| input refresh | `20Hz` | Send the latest `ControlInput` frame; release sends a neutral frame. |
+
+Response waiting re-queues unmatched frames, so high-rate telemetry does not break `auth_result`, `challenge`, `lease` or `stop` correlation.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🌐 WebSocket transport
+
+| Endpoint | Frames | Status | Notes |
+|---|---|---|---|
+| `/ws-json` | text JSON | implemented | Default and only Android transport in this release. |
+| `/ws` | binary `Envelope` | deferred | Requires shared `.proto` IDL and subprotocol `roboparty.v2.proto`. |
+
+`OkHttpWssTransport` adds `Authorization: Bearer ...` only when a token is supplied. Without one, `RobotSession` performs `auth_request → challenge → challenge_response → auth_result` using the registered app key.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧠 Telemetry & UI state
+
+`RobotSession` keeps the latest `battery`, `imu` and `motors` frames in a single `TelemetrySnapshot`. The UI throttles rendering to roughly 5–10Hz so 50Hz IMU/battery pushes do not cause excessive recomposition.
+
+| Flow | Consumer |
+|---|---|
+| `state` | Status card, lease buttons and error banner. |
+| `telemetry` | `TelemetryPanel` battery/IMU/motor summary. |
+| `lastError` | Error banner and stop diagnostics. |
+
+Nothing is persisted server-side by the client. rp_server owns policy, state and lease arbitration; the app holds only live session state.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## ♻️ Ownership recovery
+
+Loss of lease or a stop latch is never silently repaired:
+
+- `CONTROL_BUSY` → another controller owns the robot; the app does not steal the lease.
+- `CONTROL_STOPPED` → clear the software latch first, then acquire again.
+- Disconnect or app background → input loop and heartbeat stop, a neutral frame is sent when possible, and the lease is released.
+- Reconnect → never resumes control automatically; the user must acquire again.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔌 JSON contract
+
+The Android client follows `json_gateway.py` and `roboparty_cli/protocol.py` field-for-field.
+
+| Type | Direction | Fields |
+|---|---|---|
+| `auth_request` | client → server | `device_id` |
+| `challenge` | server → client | `challenge_code`, `timestamp` |
+| `challenge_response` | client → server | `device_id`, `signature` |
+| `auth_result` | server → client | `ok`, `token`, `expires_at`, `protocol_version`, `features` |
+| `lease.acquire` / `lease.release` | client → server | optional `token` |
+| `heartbeat` | client → server | optional `token` |
+| `control` | client → server | `timestamp`, `sequence`, sticks, triggers, button booleans |
+| `stop` | client → server | `status`, `request_id` |
+| `lease` / `stop` / `error` / telemetry | server → client | status, receipt or sensor payload |
+
+> JSON mode intentionally exposes only buttons supported by `json_gateway.py`: `btn_a/b/x/y/lb/rb/lt/rt` and `dpad_up/down/left/right`.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📦 AAR client
+
+`:roboparty-client` is the reusable native client artifact.
+
+```bash
+./gradlew :roboparty-client:assembleRelease
+# output: client/build/outputs/aar/roboparty-client-release.aar
+```
+
+The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedRobot`, `TelemetrySnapshot` and the protocol models. The sample `:app` module demonstrates Hilt wiring and Compose integration.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔏 Trust store security
+
+- **Android Keystore** — P-256 app signing key and AES-GCM session-token wrapping key are non-exportable.
+- **TLS pin** — `tlsSpkiSha256` from the pairing URI is authoritative; a mismatch aborts before any control frame.
+- **Device signature** — the pairing payload is verified with the robot Ed25519 public key and the canonical sorted-key JSON bytes.
+- **Tokens** — headers only; never in URLs, logs or DataStore plaintext.
+- **Hostname verification** — never disabled; no trust-all fallback.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🛡️ Governed execution
+
+Every control frame crosses one ownership boundary: `RobotSession` must hold a lease and input must be fresh.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| transport | `/ws-json` | Binary `/ws` is intentionally deferred. |
+| TLS | required | Remote plaintext control is never accepted. |
+| lease TTL | `3000ms` | Renewed by 1s heartbeat. |
+| input freshness | `500ms` | Renewed by 20Hz control frames only. |
+| stop | software receipt | `stopped/failed/cleared` is reported; physical state is not claimed. |
+
+### `lease/safety enforcement`
+
+`CONTROL_BUSY`, `CONTROL_STOPPED`, auth failures and protocol-version failures are surfaced as typed exceptions and mapped to user-readable messages. The app never bypasses them.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📚 Documentation
+
+| Document | Purpose |
+|---|---|
+| [`README.md`](./README.md) | This page, English. |
+| [`README_cn.md`](./README_cn.md) | Simplified Chinese mirror. |
+| [`gradle/libs.versions.toml`](./gradle/libs.versions.toml) | Pinned build toolchain and dependencies. |
+| [`roboparty_cli`](https://github.com/roboflare/roboparty_cli) | CLI behavior and protocol reference. |
+| [`roboparty_rp_server`](https://gitee.com/bangeek/roboparty_rp_server) | Authoritative protocol and server contract. |
+| [`roboparty_example`](https://gitee.com/bangeek/roboparty_example) | Board-side SDK scripts and legacy UI reference. |
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📝 License
+
+MIT. See [LICENSE](./LICENSE).
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🤝 Engineering conventions
+
+- `protocol/` is the single source of truth for Android frame shapes; do not fork message construction into UI code.
+- Protocol fields must follow `roboparty.v1` and `json_gateway.py`; no compatibility shims for legacy `AT+*`.
+- Any new message, lease transition or auth step needs a unit test.
+- Security defaults are fail-closed: no trust-all, no token in URL, no implicit lease takeover, no Bluetooth transport.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [roboflare][org]. <br/>
+This project is [MIT](./LICENSE) licensed.
+
+</div>
+
+<!-- LINK GROUP -->
+
+[org]: https://github.com/roboflare
+[release-shield]: https://img.shields.io/github/v/release/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[release-link]: https://github.com/roboflare/roboparty_android/releases
+[language-shield]: https://img.shields.io/badge/language-Kotlin-555?style=flat-square&labelColor=black
+[language-link]: https://kotlinlang.org/
+[license-shield]: https://img.shields.io/github/license/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[license-link]: ./LICENSE
+[lastcommit-shield]: https://img.shields.io/github/last-commit/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[lastcommit-link]: https://github.com/roboflare/roboparty_android/commits/main
+[back-to-top]: https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square

@@ -1,0 +1,423 @@
+<div align="center">
+<a name="readme-top"></a>
+
+# roboparty_android
+
+**面向 RoboParty ROBOTO ORIGIN 机器人的 Kotlin Android 客户端。**
+
+[English](./README.md) · [简体中文](./README_cn.md)
+
+[![][release-shield]][release-link] [![][language-shield]][language-link] [![][license-shield]][license-link] [![][lastcommit-shield]][lastcommit-link]
+<br/>
+</div>
+
+<details>
+<summary><kbd>Table of contents</kbd></summary>
+
+#### TOC
+
+**Get started**
+
+- [✨ 特性](#-特性)
+- [🏗️ 架构](#️-架构)
+- [🧩 模块](#-模块)
+- [🚀 快速开始](#-快速开始)
+
+**App & build**
+
+- [📱 配对流程](#-配对流程)
+- [🕹 控制界面](#-控制界面)
+- [🧰 构建与测试](#-构建与测试)
+- [🔨 开发](#-开发)
+
+**Runtime & protocol**
+
+- [🐋 会话运行时](#-会话运行时)
+- [🌐 WebSocket 传输](#-websocket-传输)
+- [🧠 遥测与 UI 状态](#-遥测与-ui-状态)
+- [♻️ 所有权恢复](#️-所有权恢复)
+- [🔌 JSON 契约](#-json-契约)
+
+**Distribution & governance**
+
+- [📦 AAR 客户端](#-aar-客户端)
+- [🔏 信任存储安全](#-信任存储安全)
+- [🛡️ 治理执行](#️-治理执行)
+- [📚 文档](#-文档)
+- [📝 许可证](#-许可证)
+- [🤝 工程约定](#-工程约定)
+
+</details>
+
+## ✨ 特性
+
+`roboparty_android` 为操作者提供与 `roboparty_cli` 一致的控制形状——配对、鉴权、获取租约、发送带帧输入、观察遥测、释放——并通过原生 Android 界面呈现：
+
+- 📱 **原生 Kotlin 客户端** — 全新 Kotlin 实现，使用 Jetpack Compose、协程与 `StateFlow`；Android 模块使用 AGP 9 内置 Kotlin。
+- 🔏 **Fail-closed 安全** — 配对 URI 签名验证、TLS SPKI pin、Keystore 中的 P-256 App 密钥、challenge-response 鉴权，且不允许明文控制。
+- 🎮 **租约控制** — 3s 租约 TTL、1s 心跳、20Hz 输入刷新与 500ms 输入新鲜度，语义移植自 CLI 会话。
+- 🕹 **完整控制界面** — 虚拟摇杆、LT/RT 偏航、方向键、A/B/X/Y/LB/RB、`X → A → B` 使能序列、软件停止与清除。
+- 🧠 **实时遥测** — 电池、IMU 与电机帧由 `RobotSession` 缓冲，渲染前做节流。
+- 📦 **可复用 AAR** — `:roboparty-client` 封装配对、传输、协议与会话生命周期，供其他 Android 客户端复用。
+- 🧪 **协议测试** — 单测覆盖 JSON 帧、轴/按钮映射、错误映射、配对 URI 解析、会话流程和遥测格式化。
+
+> **兼容边界：** 仅支持 WiFi/WSS。Bluetooth Classic/BLE、旧 `AT+*`、UDP 与 CAN 手柄路径均不实现；rp_server v2 默认也禁用这些通道。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🏗️ 架构
+
+这是权威 `roboparty_rp_server` v2 契约之上的薄原生客户端：Compose 负责状态呈现，`RobotClient` 负责配对与凭据，`RobotSession` 负责租约生命周期，`protocol` + `OkHttpWssTransport` 负责分帧。
+
+### Tech stack
+
+![roboparty_android 架构](./arch_cn.png)
+
+图中展示了客户端分层：Compose UI、`MainViewModel`、`RobotClient`、可复用 AAR 与纯 Kotlin 协议模块，再到 WSS 传输与 rp_server。Android 库是唯一与机器人通信的组件；UI 代码不构造原始帧，也不直接处理 TLS token。
+
+### Data flow
+
+![roboparty_android 数据流](./dataflow_cn.png)
+
+控制帧依次经过 pin 校验、WSS 连接、challenge-response 或 Bearer 鉴权、租约获取、20Hz 控制刷新、遥测摄入与显式释放。`RobotSession` 是所有权、新鲜度与连接状态的唯一事实来源。
+
+该流程是 fail-closed 的：身份 pin 校验先于 WSS 连接，每一帧控制都需要有效租约和新鲜输入；重连不会自动恢复控制。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧩 模块
+
+| 模块 | 职责 |
+|---|---|
+| **`:protocol`** | 纯 Kotlin JVM 模块：JSON 包构造器、轴/按钮映射、身份/鉴权/遥测模型、错误类型与配对载荷规范化。 |
+| **`:roboparty-client`** | `client/` 下的 Android library/AAR：配对、Keystore P-256 密钥、TLS pinning、OkHttp WSS 传输与 `RobotSession` 状态机。 |
+| **`:app`** | Jetpack Compose 应用：配对页、控制页、摇杆、遥测面板、Hilt 接线与生命周期释放。 |
+
+> **所有权边界：** 租约 TTL 为 `3000ms`，输入新鲜度为 `500ms`。1s heartbeat 只续租约，不会让过期的摇杆输入继续生效。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🚀 快速开始
+
+```bash
+# 1. 在机器人上生成 v2 配对码与 URI
+rp-server-pair code
+
+# 2. 构建并安装应用（需要 Android SDK Platform 37）
+./gradlew :app:assembleDebug
+./gradlew :app:installDebug
+
+# 3. 在应用中粘贴 roboparty://pair?data=...，填写主机与端口
+#    默认端口为 9000
+
+# 4. 连接、获取控制、使能、移动，然后释放
+#    使用界面上的 Control / Acquire / Enable / Joystick / Release 按钮
+```
+
+> 远程机器人必须通过操作者生成的 URI 配对；应用不能自我批准配对。服务 token 只用于本地开发。
+>
+> Token 只通过 header 发送，绝不出现在 URL、日志或文档示例中。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📱 配对流程
+
+| 步骤 | 行为 |
+|---|---|
+| `rp-server-pair code` | 操作者在机器人上生成 6 位配对码和带签名的 `roboparty://pair?data=...` URI。 |
+| 粘贴 URI | `PairingUriParser` 解码 base64url JSON，校验版本、有效期、TLS pin 与设备 SPKI pin。 |
+| 校验身份 | `PairingRepository` 在 pinned TLS 连接上获取 `GET /identity`，用 Ed25519 设备公钥验证规范 JSON 配对载荷签名。 |
+| 注册 App 密钥 | Android Keystore 生成 P-256 密钥，`POST /pair/register` 发送 `{code, appPublicKey, deviceName}`。 |
+| 持久化 | TLS pin、App key id 和机器人身份写入 DataStore；鉴权 token 用 Keystore 支持的 AES 密钥加密。 |
+
+> rp_server v2 默认启用 `pairing.single_owner`：新的配对成功会撤销旧的用户 App 密钥。应用会在 `PairedRobot.replaced` 中报告被替换的密钥。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🕹 控制界面
+
+| 界面控件 | 线上行为 |
+|---|---|
+| **Connect** | 打开 `wss://<host>:9000/ws-json` 并完成鉴权；拒绝 `protocolVersion < 2`。 |
+| **Acquire control** | 发送 `{"type":"lease.acquire"}` 并等待 `lease` 响应。 |
+| **Joystick** | 写 `left_stick_x/y`；右摇杆居中时 rp_server 镜像到 `AXIS_RX/RY`。 |
+| **LT / RT** | 发送 `[-1, 0]` 范围的模拟偏航轴，网关也接受按钮位。 |
+| **方向键 / 按钮** | 发送 `dpad_*` 与 `btn_*` 布尔值；不暴露 JSON 不支持的按钮。 |
+| **Enable X-A-B** | 依次按下 X、A、B 各 100ms，间隔 150ms，与 CLI 一致。 |
+| **Emergency stop** | 发送带 `request_id` 的 `stop {status:"request"}` 并等待 `stopped/failed`。 |
+| **Clear stop** | 发送 `stop {status:"clear"}`；之后需重新获取控制。 |
+| **Release** | 先发中立帧，再发 `lease.release`。 |
+
+> 急停弹窗明确说明回执只确认**软件停止**，不代表电机断电或物理急停。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧰 构建与测试
+
+前置条件：JDK 17、Android SDK Platform 37、Build Tools 37，并配置 `ANDROID_HOME` / `ANDROID_SDK_ROOT`。
+
+```bash
+# 1. 协议层单测
+./gradlew :protocol:test
+
+# 2. 客户端与应用单测
+./gradlew :roboparty-client:test :app:testDebugUnitTest
+
+# 3. 可复用 AAR
+./gradlew :roboparty-client:assembleRelease
+
+# 4. Debug APK
+./gradlew :app:assembleDebug
+./gradlew :app:installDebug
+```
+
+Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin；不要重新添加旧版 `org.jetbrains.kotlin.android` 插件。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔨 开发
+
+- `gradle/libs.versions.toml` 是 AGP、Kotlin、Compose、OkHttp、协程与测试版本的唯一来源。
+- `protocol` 不依赖 Android；保持帧构造器纯净且可单测。
+- `robot-client` 负责全部网络、凭据与生命周期行为；Compose 代码只消费 `StateFlow`。
+- 协议变更加测到 `protocol/src/test/`，会话变更加测到 `client/src/test/`。
+- 不要重新引入蓝牙权限、旧 AT 帧或明文传输路径。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🐋 会话运行时
+
+`RobotSession` 在整个控制会话中持有一个 WebSocket。它通过 `StateFlow` 暴露 `state`、`telemetry` 与 `lastError`，并运行三个协作 job：
+
+| Job | 间隔 | 职责 |
+|---|---|---|
+| inbound | 事件驱动 | 解码服务端事件、更新状态/遥测并唤醒响应等待者。 |
+| heartbeat | `1s` | 续期 3000ms 租约 TTL。 |
+| input refresh | `20Hz` | 发送最新 `ControlInput` 帧；释放时发送中立帧。 |
+
+响应等待会把不匹配的消息重新入队，因此高频遥测不会破坏 `auth_result`、`challenge`、`lease` 或 `stop` 的关联。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🌐 WebSocket 传输
+
+| 端点 | 帧 | 状态 | 说明 |
+|---|---|---|---|
+| `/ws-json` | 文本 JSON | 已实现 | 本版本默认且唯一的 Android 传输。 |
+| `/ws` | 二进制 `Envelope` | 暂缓 | 需要共享 `.proto` IDL 与子协议 `roboparty.v2.proto`。 |
+
+仅在提供 token 时，`OkHttpWssTransport` 才添加 `Authorization: Bearer ...`。未提供时，`RobotSession` 使用已注册的 App key 执行 `auth_request → challenge → challenge_response → auth_result`。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧠 遥测与 UI 状态
+
+`RobotSession` 在单个 `TelemetrySnapshot` 中保留最新的 `battery`、`imu` 与 `motors` 帧。UI 将渲染节流到约 5–10Hz，避免 50Hz 的 IMU/电池推送造成过度重组。
+
+| Flow | 消费者 |
+|---|---|
+| `state` | 状态卡片、租约按钮与错误提示。 |
+| `telemetry` | `TelemetryPanel` 的电量/IMU/电机摘要。 |
+| `lastError` | 错误提示与停止诊断。 |
+
+客户端不持久化任何服务端状态。rp_server 持有策略、状态与租约仲裁；应用只持有实时会话状态。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## ♻️ 所有权恢复
+
+租约丢失或停止锁存不会被静默修复：
+
+- `CONTROL_BUSY` → 其他控制器持有机器人；应用不会抢租约。
+- `CONTROL_STOPPED` → 先清除软件停止锁存，再重新获取控制。
+- 断连或切后台 → 输入循环与心跳停止，尽可能发送中立帧并释放租约。
+- 重连 → 不会自动恢复控制；用户必须重新 acquire。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔌 JSON 契约
+
+Android 客户端逐字段对齐 `json_gateway.py` 与 `roboparty_cli/protocol.py`。
+
+| Type | 方向 | 字段 |
+|---|---|---|
+| `auth_request` | client → server | `device_id` |
+| `challenge` | server → client | `challenge_code`, `timestamp` |
+| `challenge_response` | client → server | `device_id`, `signature` |
+| `auth_result` | server → client | `ok`, `token`, `expires_at`, `protocol_version`, `features` |
+| `lease.acquire` / `lease.release` | client → server | 可选 `token` |
+| `heartbeat` | client → server | 可选 `token` |
+| `control` | client → server | `timestamp`, `sequence`, 摇杆、扳机与按钮布尔值 |
+| `stop` | client → server | `status`, `request_id` |
+| `lease` / `stop` / `error` / 遥测 | server → client | 状态、回执或传感器载荷 |
+
+> JSON 模式只暴露 `json_gateway.py` 支持的按钮：`btn_a/b/x/y/lb/rb/lt/rt` 与 `dpad_up/down/left/right`。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📦 AAR 客户端
+
+`:roboparty-client` 是可复用的原生客户端产物。
+
+```bash
+./gradlew :roboparty-client:assembleRelease
+# 输出：client/build/outputs/aar/roboparty-client-release.aar
+```
+
+AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRobot`、`TelemetrySnapshot` 以及协议模型。示例 `:app` 模块演示 Hilt 接线与 Compose 集成。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🔏 信任存储安全
+
+- **Android Keystore** — P-256 App 签名密钥与 AES-GCM session token 包装密钥不可导出。
+- **TLS pin** — 配对 URI 中的 `tlsSpkiSha256` 是权威值；不匹配会在任何控制帧之前中止。
+- **设备签名** — 配对载荷使用机器人 Ed25519 公钥和按 key 排序的规范 JSON 字节验证。
+- **Token** — 只放 header；绝不进入 URL、日志或 DataStore 明文。
+- **主机名校验** — 永不关闭；没有 trust-all 回退。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🛡️ 治理执行
+
+每一帧控制都必须越过同一个所有权边界：`RobotSession` 必须持有租约且输入必须新鲜。
+
+| 设置 | 默认值 | 含义 |
+|---|---|---|
+| transport | `/ws-json` | 二进制 `/ws` 有意暂缓。 |
+| TLS | 必需 | 远程明文控制永不被接受。 |
+| 租约 TTL | `3000ms` | 由 1s heartbeat 续期。 |
+| 输入新鲜度 | `500ms` | 仅由 20Hz 控制帧续期。 |
+| 停止 | 软件回执 | 报告 `stopped/failed/cleared`，不宣称物理状态。 |
+
+### `lease/safety enforcement`
+
+`CONTROL_BUSY`、`CONTROL_STOPPED`、鉴权失败与协议版本失败都会映射为类型化异常，并转为用户可读提示。应用不会绕过它们。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📚 文档
+
+| 文档 | 用途 |
+|---|---|
+| [`README.md`](./README.md) | 英文版页面。 |
+| [`README_cn.md`](./README_cn.md) | 简体中文镜像。 |
+| [`gradle/libs.versions.toml`](./gradle/libs.versions.toml) | 固定的构建工具链与依赖。 |
+| [`roboparty_cli`](https://github.com/roboflare/roboparty_cli) | CLI 行为与协议参考。 |
+| [`roboparty_rp_server`](https://gitee.com/bangeek/roboparty_rp_server) | 权威协议与服务端契约。 |
+| [`roboparty_example`](https://gitee.com/bangeek/roboparty_example) | 板端 SDK 脚本与旧版 UI 参考。 |
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📝 许可证
+
+MIT。参见 [LICENSE](./LICENSE)。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🤝 工程约定
+
+- `protocol/` 是 Android 帧形状的唯一真源；不要把消息构造逻辑复制到 UI 代码。
+- 协议字段必须遵循 `roboparty.v1` 与 `json_gateway.py`；不为旧 `AT+*` 添加兼容 shim。
+- 新增消息、租约状态迁移或鉴权步骤必须有单测。
+- 安全默认值是 fail-closed：不 trust-all、不在 URL 放 token、不隐式接管租约、不引入蓝牙传输。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [roboflare][org]. <br/>
+本项目使用 [MIT](./LICENSE) 许可证。
+
+</div>
+
+<!-- LINK GROUP -->
+
+[org]: https://github.com/roboflare
+[release-shield]: https://img.shields.io/github/v/release/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[release-link]: https://github.com/roboflare/roboparty_android/releases
+[language-shield]: https://img.shields.io/badge/language-Kotlin-555?style=flat-square&labelColor=black
+[language-link]: https://kotlinlang.org/
+[license-shield]: https://img.shields.io/github/license/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[license-link]: ./LICENSE
+[lastcommit-shield]: https://img.shields.io/github/last-commit/roboflare/roboparty_android?style=flat-square&labelColor=black&color=555
+[lastcommit-link]: https://github.com/roboflare/roboparty_android/commits/main
+[back-to-top]: https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square
