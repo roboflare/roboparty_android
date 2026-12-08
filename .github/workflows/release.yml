@@ -1,0 +1,135 @@
+name: Release roboparty-android
+
+on:
+  release:
+    types:
+      - published
+
+# One publish at a time: a newer release cancels an in-progress one so assets
+# can never be overwritten by an older release that finishes later.
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+# Least privilege by default; the publish job opts into write access.
+permissions:
+  contents: read
+
+env:
+  # The project compiles against the Android 17 preview platform.
+  ANDROID_PLATFORM: platforms;android-37.2
+  BUILD_TOOLS: build-tools;37.0.0
+  BUILD_TOOLS_VERSION: "37.0.0"
+
+jobs:
+  apk:
+    name: Build and publish APK
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(grep -m1 -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "versionName=$VERSION_NAME tag=$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            [ "$TAG_VERSION" = "$VERSION_NAME" ] || {
+              echo "::error::Tag $TAG_VERSION does not match versionName $VERSION_NAME"
+              exit 1
+            }
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install preview SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --channel=3 "$ANDROID_PLATFORM" "$BUILD_TOOLS"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build release APK
+        run: ./gradlew --console=plain :app:assembleRelease
+
+      - name: Resolve signing inputs
+        id: signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the published APK will be unsigned."
+          fi
+
+      - name: Sign release APK
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          UNSIGNED=$(find app/build/outputs/apk/release -name '*.apk' | head -n1)
+          APK="roboparty-android-${VERSION_NAME}.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$APK" \
+            "$UNSIGNED"
+          "$APKSIGNER" verify --print-certs "$APK"
+          rm -f "$KEYSTORE"
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+      - name: Package unsigned APK
+        if: steps.signing.outputs.enabled != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          UNSIGNED=$(find app/build/outputs/apk/release -name '*.apk' | head -n1)
+          APK="roboparty-android-${VERSION_NAME}-unsigned.apk"
+          cp "$UNSIGNED" "$APK"
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roboparty-android-apk
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - name: Publish release asset
+        # PAT with release / package write scope; stored only as ROBOFLARE_TOKEN.
+        env:
+          GH_TOKEN: ${{ secrets.ROBOFLARE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh "$APK"
+          gh release upload "$GITHUB_REF_NAME" "$APK" --clobber \
+            --repo "$GITHUB_REPOSITORY"
