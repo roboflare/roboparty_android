@@ -19,6 +19,7 @@
 **Get started**
 
 - [✨ Features](#-features)
+- [🎬 Interactive demo](#-interactive-demo)
 - [🏗️ Architecture](#️-architecture)
 - [🧩 Modules](#-modules)
 - [🚀 Quick start](#-quick-start)
@@ -63,6 +64,20 @@
 - 🧪 **Protocol tests** — unit tests cover JSON framing, axis/button mapping, error mapping, pairing URI parsing, session flow and telemetry formatting.
 
 > **Compatibility boundary:** WiFi/WSS only. Bluetooth Classic/BLE, legacy `AT+*`, UDP and CAN gamepad paths are intentionally not implemented, and rp_server v2 disables them by default.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🎬 Interactive demo
+
+One screen runs the whole operator flow: paste the pairing URI, connect over WSS, acquire the lease, drive with the joystick and triggers, press the pad buttons, watch live telemetry, then confirm a software stop and release.
+
+![roboparty_android interactive mode demo](./interactive.gif)
+
+The frames follow the real Compose screens — the pair screen, the session status card, the joystick, the LT/RT sliders, the D-pad and button grid, the telemetry card and the emergency-stop dialog — next to the WSS session state and frame log.
 
 <div align="right">
 
