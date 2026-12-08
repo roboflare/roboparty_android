@@ -1,14 +1,11 @@
 package roboparty.protocol
 
-import kotlinx.serialization.decodeFromJsonElement
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 fun JsonElement.intOrNull(): Int? = (this as? JsonPrimitive)?.content?.toIntOrNull()
 
@@ -102,7 +99,7 @@ sealed interface ServerEvent {
 object ServerEvents {
     fun parse(text: String): ServerEvent {
         val raw = ProtocolJson.json.parseToJsonElement(text).jsonObject
-        val type = raw["type"]?.jsonPrimitive?.content.orEmpty()
+        val type = (raw["type"] as? JsonPrimitive)?.content.orEmpty()
         return when (type) {
             "auth_result" -> ServerEvent.AuthResultEvent(
                 ProtocolJson.json.decodeFromJsonElement(AuthResult.serializer(), raw)

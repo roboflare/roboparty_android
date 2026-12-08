@@ -39,7 +39,7 @@ fun Joystick(
         contentAlignment = Alignment.Center,
     ) {
         val radius = with(LocalDensity.current) {
-            min(maxWidth, maxHeight).toPx() / 2f - 28.dp.toPx()
+            maxWidth.coerceAtMost(maxHeight).toPx() / 2f - 28.dp.toPx()
         }
 
         Canvas(modifier = Modifier.size(200.dp)) {

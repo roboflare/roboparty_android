@@ -1,6 +1,9 @@
 package io.github.roboflare.roboparty.android.ui
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import roboparty.client.TelemetrySnapshot
 
@@ -14,12 +17,12 @@ object TelemetryFormatting {
     }
 
     fun quaternion(snapshot: TelemetrySnapshot): String? {
-        val quat = snapshot.imu?.get("quat")?.toString() ?: return null
-        return quat.trim('[', ']')
+        val quat = text(snapshot.imu?.get("quat")) ?: return null
+        return quat.trim('[', ']').trim()
     }
 
     fun motorCount(snapshot: TelemetrySnapshot): String? {
-        val ids = snapshot.motors?.get("id")?.toString() ?: return null
+        val ids = text(snapshot.motors?.get("id")) ?: return null
         return "${ids.trim('[', ']').split(',').count { it.isNotBlank() }}"
     }
 
@@ -31,4 +34,11 @@ object TelemetryFormatting {
 
     private fun number(raw: JsonObject?, key: String): Float? =
         raw?.get(key)?.jsonPrimitive?.content?.toFloatOrNull()
+
+    /** Arrays are rendered as their compact JSON text; strings keep their unquoted content. */
+    private fun text(element: JsonElement?): String? = when (element) {
+        null, JsonNull -> null
+        is JsonPrimitive -> element.content
+        else -> element.toString()
+    }
 }

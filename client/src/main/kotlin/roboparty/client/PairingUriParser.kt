@@ -7,7 +7,7 @@ import java.util.Base64
 
 object PairingUriParser {
     fun parse(uri: String): PairingPayload {
-        require(uri.startsWith("roboparty://pair?", ignoreCase = true)) {
+        require(uri.startsWith("roboparty://pair", ignoreCase = true)) {
             "not a roboparty pairing URI"
         }
         val query = URI.create(uri).query.orEmpty()

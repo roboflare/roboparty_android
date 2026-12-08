@@ -1,13 +1,21 @@
+import org.gradle.api.tasks.testing.Test
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
+    jacoco
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.serialization)
 }
 
 android {
     namespace = "roboparty.client"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -15,9 +23,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            enableUnitTestCoverage = true
+        }
         release {
             isMinifyEnabled = false
         }
+    }
+
+    testOptions {
+        unitTests.all(Test::useJUnitPlatform)
     }
 
     compileOptions {
@@ -39,8 +54,62 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.datastore.preferences)
 
-    testImplementation(kotlin("test"))
+    testImplementation(kotlin("test-junit5"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+val debugClassesDir = layout.buildDirectory
+    .dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")
+    .get().asFile
+val debugExecFile = layout.buildDirectory
+    .file("outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec")
+val coverageClasses = files(
+    fileTree(debugClassesDir) {
+        // JVM-testable logic only: Keystore, DataStore, OkHttp and TLS adapters need instrumentation tests.
+        include(
+            "**/PairingUriParser*",
+            "**/ChallengeAuth*",
+            "**/RobotConnectionConfig*",
+            "**/PairedRobot*",
+            "**/TlsPinTrust*",
+            "**/RobotSession*",
+        )
+        exclude(
+            "**/RobotSessionApi*",
+            "**/*DefaultImpls*",
+            "**/PinnedTrustManager*",
+        )
+    },
+)
+
+tasks.named("check") {
+    dependsOn("jacocoTestCoverageVerification")
+}
+
+tasks.register<JacocoReport>("jacocoTestReport") {
+    dependsOn(tasks.named("testDebugUnitTest"))
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    sourceDirectories.setFrom(files("src/main/kotlin"))
+    classDirectories.setFrom(coverageClasses)
+    executionData.setFrom(debugExecFile)
+}
+
+tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    dependsOn(tasks.named("testDebugUnitTest"))
+    sourceDirectories.setFrom(files("src/main/kotlin"))
+    classDirectories.setFrom(coverageClasses)
+    executionData.setFrom(debugExecFile)
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "1.000".toBigDecimal()
+            }
+        }
+    }
 }

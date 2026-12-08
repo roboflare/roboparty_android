@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import roboparty.client.PairedRobot
-import roboparty.client.RobotClient
-import roboparty.client.RobotSession
+import roboparty.client.RobotGateway
+import roboparty.client.RobotSessionApi
 import roboparty.client.SessionPhase
 import roboparty.client.TelemetrySnapshot
 import roboparty.protocol.ControlInput
@@ -59,13 +59,13 @@ data class UiActions(
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
-    private val robotClient: RobotClient,
+    private val robotClient: RobotGateway,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    private var session: RobotSession? = null
+    private var session: RobotSessionApi? = null
     private val collectors = mutableListOf<Job>()
 
     init {
@@ -151,7 +151,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private fun bindSession(newSession: RobotSession) {
+    private fun bindSession(newSession: RobotSessionApi) {
         collectors.forEach { it.cancel() }
         collectors.clear()
         collectors += viewModelScope.launch {
@@ -188,7 +188,7 @@ class MainViewModel @Inject constructor(
 
     private fun enable() = launchSessionAction { it.enableSequence() }
 
-    private fun launchSessionAction(action: suspend (RobotSession) -> Unit) {
+    private fun launchSessionAction(action: suspend (RobotSessionApi) -> Unit) {
         val current = session ?: return
         viewModelScope.launch {
             runCatching { action(current) }

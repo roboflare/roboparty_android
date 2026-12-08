@@ -41,6 +41,23 @@ data class ControlInput(
 object Controls {
     val neutral: ControlInput = ControlInput()
 
+    private val axisValues: Map<Axis, (ControlInput) -> Float> = mapOf(
+        Axis.LEFT_X to { it.leftStickX },
+        Axis.LEFT_Y to { it.leftStickY },
+        Axis.RIGHT_X to { it.rightStickX },
+        Axis.RIGHT_Y to { it.rightStickY },
+        Axis.LEFT_TRIGGER to { clampTrigger(it.leftTrigger) },
+        Axis.RIGHT_TRIGGER to { clampTrigger(it.rightTrigger) },
+    )
+
+    private val directionVectors: Map<Direction, (Float) -> Pair<Float, Float>> = mapOf(
+        Direction.FORWARD to { 0f to -it },
+        Direction.BACK to { 0f to it },
+        Direction.LEFT to { -it to 0f },
+        Direction.RIGHT to { it to 0f },
+        Direction.STOP to { 0f to 0f },
+    )
+
     fun clamp(value: Float, low: Float = -1f, high: Float = 1f): Float = when {
         value.isNaN() -> 0f
         value < low -> low
@@ -50,26 +67,11 @@ object Controls {
 
     fun clampTrigger(value: Float): Float = clamp(value, -1f, 0f)
 
-    fun axis(input: ControlInput, axis: Axis): Float = clamp(
-        when (axis) {
-            Axis.LEFT_X -> input.leftStickX
-            Axis.LEFT_Y -> input.leftStickY
-            Axis.RIGHT_X -> input.rightStickX
-            Axis.RIGHT_Y -> input.rightStickY
-            Axis.LEFT_TRIGGER -> clampTrigger(input.leftTrigger)
-            Axis.RIGHT_TRIGGER -> clampTrigger(input.rightTrigger)
-        }
-    )
+    fun axis(input: ControlInput, axis: Axis): Float = clamp(axisValues.getValue(axis)(input))
 
     /** Direction values mirror the CLI: the inference node consumes RX/RY. */
     fun directionAxes(direction: Direction, speed: Float = 1f): Pair<Float, Float> {
         val value = clamp(speed)
-        return when (direction) {
-            Direction.FORWARD -> 0f to -value
-            Direction.BACK -> 0f to value
-            Direction.LEFT -> -value to 0f
-            Direction.RIGHT -> value to 0f
-            Direction.STOP -> 0f to 0f
-        }
+        return directionVectors.getValue(direction)(value)
     }
 }

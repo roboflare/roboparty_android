@@ -1,8 +1,9 @@
 [versions]
 agp = "9.4.1"
 kotlin = "2.5.0"
+kotlinMetadata = "2.5.0"
 ksp = "2.3.12"
-hilt = "2.60.1"
+hilt = "2.61"
 composeBom = "2026.12.00"
 activity = "1.12.1"
 lifecycle = "2.9.4"
@@ -23,6 +24,7 @@ okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.ref = "hilt" }
+kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlinMetadata" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-ui = { module = "androidx.compose.ui:ui" }

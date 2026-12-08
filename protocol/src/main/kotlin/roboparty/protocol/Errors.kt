@@ -1,6 +1,6 @@
 package roboparty.protocol
 
-sealed class RobopartyException(message: String, val code: String? = null) : Exception(message)
+sealed class RobopartyException(message: String, val code: String?) : Exception(message)
 
 class AuthException(message: String, code: String? = null) : RobopartyException(message, code)
 

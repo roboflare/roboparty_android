@@ -1,0 +1,490 @@
+package io.github.roboflare.roboparty.android
+
+import io.github.roboflare.roboparty.android.ui.TelemetryFormatting
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import roboparty.client.PairedRobot
+import roboparty.client.RobotGateway
+import roboparty.client.RobotSessionApi
+import roboparty.client.SessionPhase
+import roboparty.client.SessionState
+import roboparty.client.TelemetrySnapshot
+import roboparty.protocol.ControlInput
+import roboparty.protocol.GameButton
+import roboparty.protocol.StopAck
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private fun sampleRobot(host: String = "robot.local", port: Int = 9000) = PairedRobot(
+    host = host,
+    port = port,
+    serial = "SN-1",
+    softwareSn = "SWS-1",
+    tlsSpkiSha256 = "pin",
+    deviceSpkiSha256 = "device-pin",
+    appKeyId = "key-1",
+    replaced = emptyList(),
+)
+
+private class FakeSession : RobotSessionApi {
+    override val state = MutableStateFlow(SessionState())
+    override val telemetry = MutableStateFlow(TelemetrySnapshot())
+    override val lastError = MutableStateFlow<String?>(null)
+    override var sessionToken: String? = null
+
+    val calls = mutableListOf<String>()
+    val inputs = mutableListOf<ControlInput>()
+    var failure: Throwable? = null
+
+    override suspend fun connect(bearerToken: String?) {
+        delay(1)
+        calls += "connect"
+    }
+
+    override suspend fun acquire() {
+        delay(1)
+        calls += "acquire"
+        failure?.let { throw it }
+    }
+
+    override suspend fun release() {
+        delay(1)
+        calls += "release"
+        failure?.let { throw it }
+    }
+
+    override suspend fun stopInput(sendNeutral: Boolean) {
+        delay(1)
+        calls += "stopInput"
+    }
+
+    override suspend fun pressButton(button: GameButton, holdMs: Long) {
+        delay(1)
+        calls += "press-$button"
+    }
+
+    override suspend fun enableSequence() {
+        delay(1)
+        calls += "enable"
+        failure?.let { throw it }
+    }
+
+    override suspend fun requestStop(): StopAck {
+        delay(1)
+        calls += "stop"
+        failure?.let { throw it }
+        return StopAck(status = "stopped", request_id = "req-1")
+    }
+
+    override suspend fun clearStop() {
+        delay(1)
+        calls += "clear"
+        failure?.let { throw it }
+    }
+
+    override suspend fun close() {
+        delay(1)
+        calls += "close"
+    }
+
+    override fun updateInput(input: ControlInput) {
+        inputs += input
+    }
+}
+
+private class FakeGateway : RobotGateway {
+    var saved: PairedRobot? = null
+    var pairResult: PairedRobot = sampleRobot()
+    var session: RobotSessionApi = FakeSession()
+    var failure: Throwable? = null
+    val connections = mutableListOf<Triple<String?, Int?, String?>>()
+    var clearCalls = 0
+
+    override suspend fun pairedRobot(): PairedRobot? {
+        delay(1)
+        return saved
+    }
+
+    override suspend fun pair(uri: String, host: String, port: Int): PairedRobot {
+        delay(1)
+        failure?.let { throw it }
+        return pairResult
+    }
+
+    override suspend fun connect(host: String?, port: Int?, serviceToken: String?): RobotSessionApi {
+        delay(1)
+        failure?.let { throw it }
+        connections += Triple(host, port, serviceToken)
+        return session
+    }
+
+    override suspend fun clear() {
+        delay(1)
+        clearCalls++
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @BeforeTest
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `init restores saved robot`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { saved = sampleRobot(host = "10.0.0.9", port = 9500) }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        assertEquals("10.0.0.9", viewModel.uiState.value.host)
+        assertEquals("9500", viewModel.uiState.value.port)
+        assertEquals(sampleRobot(host = "10.0.0.9", port = 9500), viewModel.uiState.value.paired)
+    }
+
+    @Test
+    fun `actions update editable fields`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+        val actions = viewModel.actions()
+
+        actions.onPairingUriChange("roboparty://pair?data=x")
+        actions.onHostChange("192.168.1.5")
+        actions.onPortChange("9100")
+        actions.onServiceTokenChange("token")
+
+        assertEquals("roboparty://pair?data=x", viewModel.uiState.value.pairingUri)
+        assertEquals("192.168.1.5", viewModel.uiState.value.host)
+        assertEquals("9100", viewModel.uiState.value.port)
+        assertEquals("token", viewModel.uiState.value.serviceToken)
+
+        viewModel.onPairingUri("roboparty://pair?data=y")
+        assertEquals("roboparty://pair?data=y", viewModel.uiState.value.pairingUri)
+        assertEquals(AppScreen.PAIR, viewModel.uiState.value.screen)
+    }
+
+    @Test
+    fun `pair requires uri host and numeric port`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+        assertEquals("请填写配对 URI、主机地址和端口", viewModel.uiState.value.message)
+
+        viewModel.onPairingUri("roboparty://pair?data=x")
+        viewModel.actions().onHostChange("robot.local")
+        viewModel.actions().onPortChange("not-a-port")
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+        assertEquals("请填写配对 URI、主机地址和端口", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `pair requires host when uri is present`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        viewModel.onPairingUri("roboparty://pair?data=x")
+        viewModel.actions().onHostChange("   ")
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+
+        assertEquals("请填写配对 URI、主机地址和端口", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `pair success moves to control screen`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.onPairingUri("roboparty://pair?data=x")
+        viewModel.actions().onHostChange("robot.local")
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(AppScreen.CONTROL, state.screen)
+        assertEquals("配对成功；请连接控制", state.message)
+        assertFalse(state.busy)
+        assertEquals(gateway.pairResult, state.paired)
+
+        viewModel.actions().onShowPair()
+        assertEquals(AppScreen.PAIR, viewModel.uiState.value.screen)
+    }
+
+    @Test
+    fun `pair failure reports error message`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { failure = IllegalStateException("boom") }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.onPairingUri("roboparty://pair?data=x")
+        viewModel.actions().onHostChange("robot.local")
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+
+        assertEquals("boom", viewModel.uiState.value.message)
+        assertFalse(viewModel.uiState.value.busy)
+    }
+
+    @Test
+    fun `pair failure without message falls back`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { failure = RuntimeException() }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.onPairingUri("roboparty://pair?data=x")
+        viewModel.actions().onHostChange("robot.local")
+        viewModel.actions().onPair()
+        advanceUntilIdle()
+
+        assertEquals("配对失败", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `connect ignores invalid port`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onPortChange("invalid")
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        assertTrue(gateway.connections.isEmpty())
+    }
+
+    @Test
+    fun `connect uses blank token as null`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onHostChange("robot.local")
+        viewModel.actions().onServiceTokenChange("   ")
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        assertEquals(Triple("robot.local", 9000, null), gateway.connections.single())
+        assertEquals(AppScreen.CONTROL, viewModel.uiState.value.screen)
+        assertFalse(viewModel.uiState.value.busy)
+    }
+
+    @Test
+    fun `reconnect replaces collectors`() = runTest(dispatcher) {
+        val first = FakeSession()
+        val gateway = FakeGateway().apply { session = first }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        val second = FakeSession()
+        gateway.session = second
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        first.state.value = SessionState(phase = SessionPhase.ERROR)
+        advanceUntilIdle()
+        assertEquals(SessionPhase.DISCONNECTED, viewModel.uiState.value.phase)
+
+        second.state.value = SessionState(phase = SessionPhase.LEASED)
+        advanceUntilIdle()
+        assertEquals(SessionPhase.LEASED, viewModel.uiState.value.phase)
+    }
+
+    @Test
+    fun `connect failure reports message`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { failure = IllegalStateException("no link") }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        assertEquals("no link", viewModel.uiState.value.message)
+        assertFalse(viewModel.uiState.value.busy)
+    }
+
+    @Test
+    fun `connect failure without message falls back`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { failure = RuntimeException() }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        assertEquals("连接失败", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `session events update state telemetry and errors`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val gateway = FakeGateway().apply { this.session = session }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        session.state.value = SessionState(
+            phase = SessionPhase.LEASED,
+            detail = "leased",
+            protocolVersion = 2,
+            features = listOf("control"),
+        )
+        session.telemetry.value = TelemetrySnapshot(updatedAtMs = 42L)
+        session.lastError.value = "UART: timeout"
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(SessionPhase.LEASED, state.phase)
+        assertEquals("leased", state.phaseDetail)
+        assertEquals(2, state.protocolVersion)
+        assertEquals(listOf("control"), state.features)
+        assertEquals(42L, state.telemetry.updatedAtMs)
+        assertEquals("UART: timeout", state.lastError)
+    }
+
+    @Test
+    fun `session actions are ignored without session`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        viewModel.actions().onAcquire()
+        viewModel.actions().onRelease()
+        viewModel.actions().onEnable()
+        viewModel.actions().onStop()
+        viewModel.actions().onClearStop()
+        viewModel.onBackground()
+        advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `session actions forward to active session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onAcquire()
+        viewModel.actions().onEnable()
+        viewModel.actions().onStop()
+        viewModel.actions().onClearStop()
+        viewModel.actions().onRelease()
+        viewModel.onBackground()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("acquire", "enable", "stop", "clear", "release", "release"),
+            session.calls,
+        )
+    }
+
+    @Test
+    fun `session action failure surfaces message`() = runTest(dispatcher) {
+        val session = FakeSession().apply { failure = IllegalStateException("lease busy") }
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onAcquire()
+        advanceUntilIdle()
+
+        assertEquals("lease busy", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `input actions update state and session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+
+        viewModel.actions().onJoystick(0.5f, -0.25f)
+        viewModel.actions().onTrigger(0.75f, -0.5f)
+        viewModel.actions().onButton(GameButton.A, true)
+        viewModel.actions().onButton(GameButton.A, false)
+
+        val input = viewModel.uiState.value.input
+        assertEquals(0.5f, input.leftStickX)
+        assertEquals(-0.25f, input.leftStickY)
+        assertEquals(0.75f, input.leftTrigger)
+        assertEquals(-0.5f, input.rightTrigger)
+        assertTrue(input.buttons.isEmpty())
+        assertTrue(session.inputs.isEmpty())
+    }
+
+    @Test
+    fun `input actions reach connected session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onJoystick(0.5f, 0.5f)
+        viewModel.actions().onTrigger(0.1f, 0.2f)
+        viewModel.actions().onButton(GameButton.B, true)
+        viewModel.actions().onButton(GameButton.B, false)
+
+        assertEquals(4, session.inputs.size)
+        assertTrue(session.inputs[2].buttons.contains(GameButton.B))
+        assertTrue(session.inputs[3].buttons.isEmpty())
+    }
+
+    @Test
+    fun `close releases collectors and session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.close()
+        advanceUntilIdle()
+        assertTrue(session.calls.contains("close"))
+
+        viewModel.close()
+        advanceUntilIdle()
+        assertEquals(1, session.calls.count { it == "close" })
+    }
+
+    @Test
+    fun `telemetry snapshot exposes summary`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+
+        assertEquals("暂无遥测", viewModel.telemetrySnapshot)
+        assertEquals("暂无遥测", TelemetryFormatting.summary(viewModel.uiState.value.telemetry))
+    }
+}

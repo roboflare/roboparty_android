@@ -1,6 +1,7 @@
 package roboparty.client
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,22 +65,23 @@ class RobotSession(
     private val tlsPin: String,
     private val appKey: AppKeyProvider? = null,
     transportFactory: (RobotConnectionConfig, String) -> RobotTransport = { c, pin -> OkHttpWssTransport(c, pin) },
-) {
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : RobotSessionApi {
     private val transport = transportFactory(config, tlsPin)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mutex = Mutex()
     private val parked = ArrayDeque<ServerEvent>()
     private val desiredInput = AtomicReference(ControlInput())
     private val sequence = AtomicInteger()
 
     private val _state = MutableStateFlow(SessionState())
-    val state: StateFlow<SessionState> = _state
+    override val state: StateFlow<SessionState> = _state
 
     private val _telemetry = MutableStateFlow(TelemetrySnapshot())
-    val telemetry: StateFlow<TelemetrySnapshot> = _telemetry
+    override val telemetry: StateFlow<TelemetrySnapshot> = _telemetry
 
     private val _lastError = MutableStateFlow<String?>(null)
-    val lastError: StateFlow<String?> = _lastError
+    override val lastError: StateFlow<String?> = _lastError
 
     private var waiter: PendingWaiter? = null
     private var inboundJob: Job? = null
@@ -88,10 +90,10 @@ class RobotSession(
     private var leased = false
     private var closedIntentionally = false
 
-    var sessionToken: String? = null
+    override var sessionToken: String? = null
         private set
 
-    suspend fun connect(bearerToken: String? = null) {
+    override suspend fun connect(bearerToken: String?) {
         check(_state.value.phase == SessionPhase.DISCONNECTED) { "session already started" }
         _state.value = SessionState(SessionPhase.CONNECTING)
         startInbound()
@@ -126,7 +128,7 @@ class RobotSession(
         )
     }
 
-    suspend fun acquire() {
+    override suspend fun acquire() {
         ensureConnected()
         if (leased) return
         _state.value = _state.value.copy(phase = SessionPhase.LEASE_PENDING)
@@ -143,7 +145,7 @@ class RobotSession(
         startInputLoop()
     }
 
-    suspend fun release() {
+    override suspend fun release() {
         stopInput(sendNeutral = false)
         heartbeatJob?.cancel()
         heartbeatJob = null
@@ -159,34 +161,34 @@ class RobotSession(
         }
     }
 
-    fun updateInput(input: ControlInput) {
+    override fun updateInput(input: ControlInput) {
         desiredInput.set(input)
         if (leased && inputJob?.isActive != true) startInputLoop()
     }
 
-    suspend fun stopInput(sendNeutral: Boolean = true) {
+    override suspend fun stopInput(sendNeutral: Boolean) {
         desiredInput.set(ControlInput())
         inputJob?.cancel()
         inputJob = null
         if (sendNeutral && leased) runCatching { sendControlFrame(ControlInput(), force = true) }
     }
 
-    suspend fun pressButton(button: GameButton, holdMs: Long = 100) {
+    override suspend fun pressButton(button: GameButton, holdMs: Long) {
         ensureLeased()
-        val base = desiredInput.value
+        val base = desiredInput.get()
         sendControlFrame(base.copy(buttons = base.buttons + button), force = true)
         delay(holdMs)
         sendControlFrame(base.copy(buttons = base.buttons - button), force = true)
     }
 
-    suspend fun enableSequence() {
+    override suspend fun enableSequence() {
         for (button in listOf(GameButton.X, GameButton.A, GameButton.B)) {
             pressButton(button, holdMs = 100)
             delay(150)
         }
     }
 
-    suspend fun requestStop(): roboparty.protocol.StopAck {
+    override suspend fun requestStop(): roboparty.protocol.StopAck {
         ensureConnected()
         val requestId = randomHex()
         transport.send(JsonMessages.encode(JsonMessages.stop(StopStatus.REQUEST, requestId)))
@@ -206,7 +208,7 @@ class RobotSession(
         return ack
     }
 
-    suspend fun clearStop() {
+    override suspend fun clearStop() {
         ensureConnected()
         val requestId = randomHex()
         transport.send(JsonMessages.encode(JsonMessages.stop(StopStatus.CLEAR, requestId)))
@@ -217,7 +219,7 @@ class RobotSession(
         _state.value = _state.value.copy(phase = SessionPhase.IDLE, detail = null)
     }
 
-    suspend fun close() {
+    override suspend fun close() {
         if (closedIntentionally) return
         closedIntentionally = true
         runCatching { release() }
@@ -242,13 +244,15 @@ class RobotSession(
 
     private fun startInbound() {
         inboundJob = scope.launch {
-            for (event in transport.incoming) {
-                handleEvent(event)
+            var failure: Throwable? = null
+            try {
+                for (event in transport.incoming) {
+                    handleEvent(event)
+                }
+            } catch (error: Throwable) {
+                failure = error
             }
-        }.also { job ->
-            job.invokeOnCompletion { cause ->
-                scope.launch { onInboundClosed(cause) }
-            }
+            onInboundClosed(failure)
         }
     }
 
@@ -378,7 +382,7 @@ class RobotSession(
         if (inputJob?.isActive == true) return
         inputJob = scope.launch {
             while (isActive && leased && !closedIntentionally) {
-                sendControlFrame(desiredInput.value)
+                sendControlFrame(desiredInput.get())
                 delay(INPUT_INTERVAL_MS)
             }
         }

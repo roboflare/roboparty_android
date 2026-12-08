@@ -1,6 +1,10 @@
+import org.gradle.api.tasks.testing.Test
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
+    jacoco
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt.android)
@@ -9,7 +13,11 @@ plugins {
 
 android {
     namespace = "io.github.roboflare.roboparty.android"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.roboflare.roboparty.android"
@@ -21,6 +29,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            enableUnitTestCoverage = true
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -29,6 +40,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.all(Test::useJUnitPlatform)
     }
 
     compileOptions {
@@ -46,6 +61,7 @@ kotlin {
 dependencies {
     implementation(project(":protocol"))
     implementation(project(":roboparty-client"))
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
@@ -57,11 +73,12 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    ksp(libs.kotlin.metadata.jvm)
 
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 
-    testImplementation(kotlin("test"))
+    testImplementation(kotlin("test-junit5"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -70,4 +87,63 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.espresso.core)
+}
+
+val debugClassesDir = layout.buildDirectory
+    .dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")
+    .get().asFile
+val debugExecFile = layout.buildDirectory
+    .file("outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec")
+val coverageClasses = files(
+    fileTree(debugClassesDir) {
+        include("**/*.class")
+        exclude(
+            // Compose composables and Hilt wiring need instrumentation tests, not JVM unit tests.
+            "**/ui/ControlScreen*",
+            "**/ui/Joystick*",
+            "**/ui/PairScreen*",
+            "**/ui/RoboPartyScreen*",
+            "**/ui/TelemetryPanel*",
+            "**/ui/ComposableSingletons*",
+            "**/ui/theme/**",
+            "**/di/**",
+            "**/MainActivity*",
+            "**/RoboPartyApp*",
+            "**/Hilt_*",
+            "**/*_Factory*",
+            "**/*_HiltModules*",
+            "**/*_HiltComponents*",
+            "**/dagger/**",
+        )
+    },
+)
+
+tasks.named("check") {
+    dependsOn("jacocoTestCoverageVerification")
+}
+
+tasks.register<JacocoReport>("jacocoTestReport") {
+    dependsOn(tasks.named("testDebugUnitTest"))
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    sourceDirectories.setFrom(files("src/main/kotlin"))
+    classDirectories.setFrom(coverageClasses)
+    executionData.setFrom(debugExecFile)
+}
+
+tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    dependsOn(tasks.named("testDebugUnitTest"))
+    sourceDirectories.setFrom(files("src/main/kotlin"))
+    classDirectories.setFrom(coverageClasses)
+    executionData.setFrom(debugExecFile)
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "1.000".toBigDecimal()
+            }
+        }
+    }
 }

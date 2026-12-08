@@ -187,13 +187,19 @@ Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOM
 # 2. client and app unit tests
 ./gradlew :roboparty-client:test :app:testDebugUnitTest
 
-# 3. reusable AAR
+# 3. JaCoCo reports and coverage gates (part of check)
+./gradlew :protocol:jacocoTestReport :roboparty-client:jacocoTestReport :app:jacocoTestReport
+./gradlew :protocol:jacocoTestCoverageVerification :roboparty-client:jacocoTestCoverageVerification :app:jacocoTestCoverageVerification
+
+# 4. reusable AAR
 ./gradlew :roboparty-client:assembleRelease
 
-# 4. debug APK
+# 5. debug APK
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 ```
+
+Coverage gates fail the build: `:protocol` enforces 100% on every counter, while `:roboparty-client` and `:app` enforce 100% line, method and class coverage over the JVM-testable code. Android adapters (Keystore, DataStore, OkHttp/TLS) and Compose screens are excluded there and belong to instrumentation tests. Branch counters still report compiler-generated coroutine resume switches, whose `default` branches are unreachable.
 
 The Gradle wrapper is pinned to Gradle 9.6.0. Android modules rely on AGP 9 built-in Kotlin; do not add the legacy `org.jetbrains.kotlin.android` plugin.
 

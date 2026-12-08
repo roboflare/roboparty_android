@@ -7,6 +7,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import roboparty.client.RobotClient
+import roboparty.client.RobotGateway
 import javax.inject.Singleton
 
 @Module
@@ -15,4 +16,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideRobotClient(@ApplicationContext context: Context): RobotClient = RobotClient(context)
+
+    @Provides
+    fun provideRobotGateway(client: RobotClient): RobotGateway = client
 }

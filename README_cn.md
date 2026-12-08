@@ -187,13 +187,19 @@ rp-server-pair code
 # 2. 客户端与应用单测
 ./gradlew :roboparty-client:test :app:testDebugUnitTest
 
-# 3. 可复用 AAR
+# 3. JaCoCo 报告与覆盖率校验（已并入 check）
+./gradlew :protocol:jacocoTestReport :roboparty-client:jacocoTestReport :app:jacocoTestReport
+./gradlew :protocol:jacocoTestCoverageVerification :roboparty-client:jacocoTestCoverageVerification :app:jacocoTestCoverageVerification
+
+# 4. 可复用 AAR
 ./gradlew :roboparty-client:assembleRelease
 
-# 4. Debug APK
+# 5. Debug APK
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 ```
+
+覆盖率校验会让构建失败：`:protocol` 全指标强制 100%，`:roboparty-client` 与 `:app` 对 JVM 可测代码强制行/方法/类 100%。Android 适配层（Keystore、DataStore、OkHttp/TLS）与 Compose 界面不计入统计，属于 instrumentation 测试范围。分支计数仍会包含编译器生成的协程恢复分支，其 `default` 分支不可达。
 
 Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin；不要重新添加旧版 `org.jetbrains.kotlin.android` 插件。
 

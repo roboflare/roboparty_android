@@ -6,14 +6,14 @@ import roboparty.protocol.ProtocolException
 
 class RobotClient(
     context: Context,
-) {
+) : RobotGateway {
     private val preferences = RobotPreferences(context)
     private val tokenStore = SecureTokenStore(context)
     private val appKey = AndroidAppKeyProvider()
 
-    suspend fun pairedRobot(): PairedRobot? = preferences.pairedRobot()
+    override suspend fun pairedRobot(): PairedRobot? = preferences.pairedRobot()
 
-    suspend fun pair(uri: String, host: String, port: Int = 9000): PairedRobot {
+    override suspend fun pair(uri: String, host: String, port: Int): PairedRobot {
         val payload = PairingUriParser.parse(uri)
         val config = RobotConnectionConfig(host = host, port = port)
         val repository = PairingRepository(config, payload.tlsSpkiSha256.orEmpty())
@@ -48,11 +48,11 @@ class RobotClient(
         return paired
     }
 
-    suspend fun connect(
-        host: String? = null,
-        port: Int? = null,
-        serviceToken: String? = null,
-    ): RobotSession {
+    override suspend fun connect(
+        host: String?,
+        port: Int?,
+        serviceToken: String?,
+    ): RobotSessionApi {
         val saved = preferences.pairedRobot()
             ?: throw AuthException("no paired robot; scan a pairing URI first", "NOT_PAIRED")
         val config = RobotConnectionConfig(
@@ -79,7 +79,7 @@ class RobotClient(
         return fallback
     }
 
-    suspend fun clear() {
+    override suspend fun clear() {
         tokenStore.clear()
     }
 }

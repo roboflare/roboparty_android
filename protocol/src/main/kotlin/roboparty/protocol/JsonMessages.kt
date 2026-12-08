@@ -1,8 +1,10 @@
 package roboparty.protocol
 
+import kotlinx.serialization.InternalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.serializer
 
 object ProtocolJson {
     val json: Json = Json {
@@ -11,7 +13,12 @@ object ProtocolJson {
         explicitNulls = false
     }
 
-    inline fun <reified T : Any> encode(value: T): String = json.encodeToString(value)
+    @OptIn(InternalSerializationApi::class)
+    fun encode(value: Any): String {
+        @Suppress("UNCHECKED_CAST")
+        val serializer = value::class.serializer() as KSerializer<Any>
+        return json.encodeToString(serializer, value)
+    }
 }
 
 @Serializable
@@ -106,7 +113,7 @@ object JsonMessages {
         dpad_right = GameButton.DPAD_RIGHT in input.buttons,
     )
 
-    inline fun <reified T : Any> encode(value: T): String = ProtocolJson.encode(value)
+    fun encode(value: Any): String = ProtocolJson.encode(value)
 }
 
 enum class StopStatus(val wireValue: String) {
