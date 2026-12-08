@@ -226,10 +226,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: |
-            ./gradlew --console=plain \
-              :roboparty-client:connectedDebugAndroidTest \
-              :app:connectedDebugAndroidTest
+          # The action runs every line of `script` through its own `sh -c`,
+          # so keep the Gradle invocation on a single line.
+          script: ./gradlew --console=plain :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
 
       - name: Upload instrumentation results
         if: always()
