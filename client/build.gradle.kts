@@ -75,20 +75,24 @@ val debugExecFile = layout.buildDirectory
     .file("outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec")
 val coverageClasses = files(
     fileTree(debugClassesDir) {
-        // JVM-testable logic only: Keystore, DataStore, OkHttp and TLS adapters need instrumentation tests.
+        // Everything reachable from a plain JVM test. Keystore, DataStore and the Compose-free
+        // Android wiring need a device and live in androidTest instead.
         include(
             "**/PairingUriParser*",
             "**/ChallengeAuth*",
             "**/RobotConnectionConfig*",
             "**/PairedRobot*",
             "**/TlsPinTrust*",
+            "**/PinnedTrustManager*",
             "**/PairingRepository*",
             "**/RobotSession*",
+            "**/RobotClient*",
+            "**/OkHttpWssTransport*",
+            "**/TokenCipher*",
         )
         exclude(
             "**/RobotSessionApi*",
             "**/*DefaultImpls*",
-            "**/PinnedTrustManager*",
         )
     },
 )

@@ -225,14 +225,14 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :app:installDebug
 ```
 
-Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` and `:app` enforce 100% line, method and class coverage over an explicit include list, not over "all JVM-testable code":
+Coverage gates fail the build. `:protocol` enforces 100% on every counter. `:roboparty-client` enforces 100% line, method and class coverage over every class a plain JVM test can reach (587 lines / 109 methods / 21 classes), and `:app` over the include list below:
 
 | Module | Gated classes | Excluded (needs a device) |
 |---|---|---|
-| `:roboparty-client` | `PairingUriParser`, `ChallengeAuth`, `RobotConnectionConfig`, `PairedRobot`, `TlsPinTrust`, `PairingRepository`, `RobotSession` | `RobotClient`, `SecureTokenStore`, `RobotPreferences`, `OkHttpWssTransport`, `AndroidAppKeyProvider`, `PinnedTrustManager` |
+| `:roboparty-client` | `PairingUriParser`, `ChallengeAuth`, `RobotConnectionConfig`, `PairedRobot`, `TlsPinTrust`, `PinnedTrustManager`, `PairingRepository`, `RobotClient`, `RobotSession`, `OkHttpWssTransport`, `TokenCipher` | `SecureTokenStore`, `RobotPreferences`, `AndroidAppKeyProvider`, and the `RobotClient(context)` factory that wires them |
 | `:app` | `MainViewModel`, `RenderThrottle`, `TelemetryExport`, `TelemetryFormatting` | every Compose screen/component, `ui/theme`, `di`, `MainActivity`, generated Hilt classes |
 
-The excluded adapters are covered by instrumentation tests instead:
+The excluded adapters need a device; the instrumentation suite covers them when an emulator is available:
 
 ```bash
 ./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
@@ -380,7 +380,7 @@ The Android client follows `json_gateway.py` and `roboparty_cli/protocol.py` fie
 # output: client/build/outputs/aar/roboparty-client-release.aar
 ```
 
-The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedRobot`, `TelemetrySnapshot`, `TelemetryFrame` and the protocol models. The sample `:app` module demonstrates Hilt wiring and Compose integration.
+The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedRobot`, `TelemetrySnapshot`, `TelemetryFrame` and the protocol models. Call `RobotClient(context)` for the DataStore/Keystore/OkHttp wiring, or the four-argument constructor with your own `PairingStore`, `TokenStore`, `AppKeyProvider` and transport factory. The sample `:app` module demonstrates Hilt wiring and Compose integration.
 
 Every release publishes the AAR as `roboparty-client-<version>.aar` next to the APK, together with `SHA256SUMS.txt`, so consumers have a download channel instead of building it themselves.
 

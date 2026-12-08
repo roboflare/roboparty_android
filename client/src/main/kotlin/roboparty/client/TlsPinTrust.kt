@@ -37,7 +37,8 @@ object TlsPinTrust {
 
 }
 
-private class PinnedTrustManager(
+/** Enforces a single SPKI pin during the TLS handshake; `internal` so it can be unit tested. */
+internal class PinnedTrustManager(
     private val pin: String,
 ) : X509TrustManager {
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit

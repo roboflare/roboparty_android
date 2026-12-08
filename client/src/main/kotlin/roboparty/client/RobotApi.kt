@@ -55,3 +55,21 @@ interface RobotGateway {
     /** Clears the cached session token and the saved pairing. */
     suspend fun clear()
 }
+
+/** Persistence of the paired robot record; implemented by DataStore on device. */
+interface PairingStore {
+    suspend fun pairedRobot(): PairedRobot?
+
+    suspend fun save(paired: PairedRobot)
+
+    suspend fun clear()
+}
+
+/** Persistence of the short-lived session token; encrypted at rest on device. */
+interface TokenStore {
+    suspend fun save(token: String)
+
+    suspend fun load(): String?
+
+    suspend fun clear()
+}

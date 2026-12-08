@@ -62,6 +62,14 @@ class MockRobotServer(
     @Volatile
     var stopStatus = "stopped"
 
+    /** Protocol version advertised in `auth_result`; below 2 makes the client refuse. */
+    @Volatile
+    var authProtocolVersion: Int? = 2
+
+    /** When set, only this bearer token is accepted; anything else gets `auth_result{ok:false}`. */
+    @Volatile
+    var expectedBearerToken: String? = null
+
     /** Overrides for pairing-endpoint tests; null keeps the default happy-path body. */
     @Volatile
     var identityStatus = 200
@@ -93,6 +101,9 @@ class MockRobotServer(
     }
 
     val port: Int get() = server.port
+
+    val devicePublicKeyBase64: String
+        get() = Base64.getEncoder().encodeToString(deviceKeyPair.public.encoded)
 
     fun signedPairingPayload(
         code: String = "E2E123",
@@ -181,7 +192,7 @@ class MockRobotServer(
         put("model", "roboto-origin")
         put("machineId", "machine-e2e")
         put("tlsSpkiSha256", pinHex)
-        put("devicePublicKey", Base64.getEncoder().encodeToString(deviceKeyPair.public.encoded))
+        put("devicePublicKey", devicePublicKeyBase64)
         put("protocolVersion", 2)
         put("features", jsonArrayOf("telemetry", "stop-receipt-v2"))
     }.toString()
@@ -198,6 +209,11 @@ class MockRobotServer(
         override fun onOpen(webSocket: WebSocket, response: Response) {
             sockets += webSocket
             if (authorization != null) {
+                val expected = expectedBearerToken
+                if (expected != null && authorization != "Bearer $expected") {
+                    webSocket.send(authResult(ok = false, reason = "token expired"))
+                    return
+                }
                 webSocket.send(authResult(ok = true))
                 pushTelemetry(webSocket)
             }
@@ -244,7 +260,7 @@ class MockRobotServer(
         if (ok) {
             put("token", SESSION_TOKEN)
             put("expires_at", 3_600)
-            put("protocol_version", 2)
+            authProtocolVersion?.let { put("protocol_version", it) }
             put("features", jsonArrayOf("telemetry", "stop-receipt-v2"))
         } else if (reason != null) {
             put("reason", reason)

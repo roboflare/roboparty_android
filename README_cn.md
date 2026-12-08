@@ -225,14 +225,14 @@ sdkmanager --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37
 ./gradlew :app:installDebug
 ```
 
-覆盖率校验会让构建失败。`:protocol` 全指标强制 100%；`:roboparty-client` 与 `:app` 在显式包含清单上强制行/方法/类 100%，而不是"所有 JVM 可测代码"：
+覆盖率校验会让构建失败。`:protocol` 全指标强制 100%；`:roboparty-client` 对**所有 JVM 单测可达的类**强制行/方法/类 100%（587 行 / 109 方法 / 21 类），`:app` 按下表清单强制：
 
 | 模块 | 纳入门禁的类 | 排除（需真机/模拟器） |
 |---|---|---|
-| `:roboparty-client` | `PairingUriParser`、`ChallengeAuth`、`RobotConnectionConfig`、`PairedRobot`、`TlsPinTrust`、`PairingRepository`、`RobotSession` | `RobotClient`、`SecureTokenStore`、`RobotPreferences`、`OkHttpWssTransport`、`AndroidAppKeyProvider`、`PinnedTrustManager` |
+| `:roboparty-client` | `PairingUriParser`、`ChallengeAuth`、`RobotConnectionConfig`、`PairedRobot`、`TlsPinTrust`、`PinnedTrustManager`、`PairingRepository`、`RobotClient`、`RobotSession`、`OkHttpWssTransport`、`TokenCipher` | `SecureTokenStore`、`RobotPreferences`、`AndroidAppKeyProvider`，以及把它们接起来的 `RobotClient(context)` 工厂 |
 | `:app` | `MainViewModel`、`RenderThrottle`、`TelemetryExport`、`TelemetryFormatting` | 所有 Compose 界面与组件、`ui/theme`、`di`、`MainActivity`、Hilt 生成类 |
 
-被排除的适配层由 instrumentation 测试覆盖：
+被排除的适配层需要真机/模拟器，由 instrumentation 套件在可用时覆盖：
 
 ```bash
 ./gradlew :roboparty-client:connectedDebugAndroidTest :app:connectedDebugAndroidTest
@@ -380,7 +380,7 @@ Android 客户端逐字段对齐 `json_gateway.py` 与 `roboparty_cli/protocol.p
 # 输出：client/build/outputs/aar/roboparty-client-release.aar
 ```
 
-AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRobot`、`TelemetrySnapshot`、`TelemetryFrame` 以及协议模型。示例 `:app` 模块演示 Hilt 接线与 Compose 集成。
+AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRobot`、`TelemetrySnapshot`、`TelemetryFrame` 以及协议模型。`RobotClient(context)` 提供 DataStore/Keystore/OkHttp 接线；也可用四参数构造函数自行注入 `PairingStore`、`TokenStore`、`AppKeyProvider` 与 transport 工厂。示例 `:app` 模块演示 Hilt 接线与 Compose 集成。
 
 每次发布都会把 AAR 以 `roboparty-client-<version>.aar` 与 APK 一并发布，并附带 `SHA256SUMS.txt`，使用方无需自行构建即可下载。
 

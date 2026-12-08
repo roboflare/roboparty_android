@@ -60,6 +60,7 @@ class OkHttpWssTransport(
         })
 
         withTimeout(CONNECT_TIMEOUT_MS) { opened.await() }
+        check(webSocket != null) { "WebSocket was not created" }
     }
 
     override suspend fun send(text: String) {

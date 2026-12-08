@@ -11,10 +11,10 @@ internal val Context.robotDataStore by preferencesDataStore(name = "roboparty")
 
 class RobotPreferences(
     context: Context,
-) {
+) : PairingStore {
     private val dataStore = context.applicationContext.robotDataStore
 
-    suspend fun save(paired: PairedRobot) {
+    override suspend fun save(paired: PairedRobot) {
         dataStore.edit { prefs ->
             prefs[HOST] = paired.host
             prefs[PORT] = paired.port
@@ -34,11 +34,11 @@ class RobotPreferences(
     suspend fun tlsPin(): String? = dataStore.data.first()[TLS_PIN]
 
     /** Removes the saved pairing so the next connect requires a fresh pairing URI. */
-    suspend fun clear() {
+    override suspend fun clear() {
         dataStore.edit { prefs -> prefs.clear() }
     }
 
-    suspend fun pairedRobot(): PairedRobot? = dataStore.data.first().let { prefs ->
+    override suspend fun pairedRobot(): PairedRobot? = dataStore.data.first().let { prefs ->
         val host = prefs[HOST] ?: return null
         val pin = prefs[TLS_PIN] ?: return null
         val appKeyId = prefs[APP_KEY_ID] ?: return null

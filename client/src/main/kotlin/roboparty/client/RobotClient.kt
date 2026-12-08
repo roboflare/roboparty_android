@@ -1,6 +1,5 @@
 package roboparty.client
 
-import android.content.Context
 import kotlinx.coroutines.TimeoutCancellationException
 import roboparty.protocol.AuthException
 import roboparty.protocol.ProtocolException
@@ -8,11 +7,11 @@ import roboparty.protocol.RobopartyException
 import roboparty.protocol.TransportException
 
 class RobotClient(
-    context: Context,
+    private val preferences: PairingStore,
+    private val tokenStore: TokenStore,
+    private val appKey: AppKeyProvider,
+    private val transportFactory: (RobotConnectionConfig, String) -> RobotTransport,
 ) : RobotGateway {
-    private val preferences = RobotPreferences(context)
-    private val tokenStore = SecureTokenStore(context)
-    private val appKey = AndroidAppKeyProvider()
 
     override suspend fun pairedRobot(): PairedRobot? = preferences.pairedRobot()
 
@@ -68,7 +67,7 @@ class RobotClient(
         val cached = if (serviceToken.isNullOrBlank()) tokenStore.load() else null
         val initialToken = serviceToken?.takeIf { it.isNotBlank() } ?: cached
 
-        val first = RobotSession(config, pin, appKey)
+        val first = RobotSession(config, pin, appKey, transportFactory)
         val attempt = runCatching { first.connect(initialToken) }
         if (attempt.isSuccess) {
             first.sessionToken?.let { tokenStore.save(it) }
@@ -87,10 +86,12 @@ class RobotClient(
         if (!retryable) throw error
         if (cached != null) tokenStore.clear()
 
-        val fallback = RobotSession(config, pin, appKey)
+        val fallback = RobotSession(config, pin, appKey, transportFactory)
         try {
             fallback.connect(null)
         } catch (fallbackError: Throwable) {
+            // The half-open socket from the failed attempt must not outlive the call.
+            runCatching { fallback.close() }
             if (cached != null) tokenStore.clear()
             throw fallbackError
         }
