@@ -37,6 +37,10 @@
 #   - Assets are downloaded to a temp dir (--assets-dir reuses a cache) then
 #     uploaded as Gitee release attachments (per-file size limit applies; the
 #     release APK is ~11 MB).
+#   - Gitee requests bypass http(s)_proxy by default (GITEE_USE_PROXY=1 to route
+#     them through it). On WSL2 with a local Clash/mihomo proxy, proxied Gitee
+#     POSTs are often closed mid-handshake, which curl reports as
+#     "(35) ... SSL routines::unexpected eof while reading".
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -144,6 +148,27 @@ require_cmd jq
 GH_API="https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}"
 GITEE_API="https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}"
 
+# Transport options for every Gitee request.
+#   --noproxy: Gitee is a domestic host; with http(s)_proxy pointing at a local
+#     Clash/mihomo on WSL2, authenticated POSTs get closed mid-handshake and
+#     curl reports "(35) ... SSL routines::unexpected eof while reading".
+#     Set GITEE_USE_PROXY=1 to keep using the proxy.
+#   --retry*: absorb transient TLS resets/timeouts (needs curl >= 7.71).
+GITEE_PROXY_OPTS=()
+if [[ "${GITEE_USE_PROXY:-0}" -eq 0 ]]; then
+  GITEE_PROXY_OPTS+=(--noproxy "gitee.com")
+fi
+GITEE_RETRY_OPTS=()
+if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then
+  GITEE_RETRY_OPTS+=(--retry 3 --retry-delay 2 --retry-all-errors)
+fi
+# Safe for the read-only and idempotent calls (GET/DELETE). The POST helpers
+# retry themselves in a loop so they can check server state first.
+GITEE_CURL_OPTS=("${GITEE_PROXY_OPTS[@]}" "${GITEE_RETRY_OPTS[@]}")
+# Never let curl idle while waiting for an "Expect: 100-continue" that some Gitee
+# front ends never send back.
+GITEE_POST_OPTS=(-H 'Expect:')
+
 # GET a GitHub API path; echoes the JSON body on success.
 gh_get() {
   local path="$1" tmp code
@@ -178,7 +203,7 @@ gh_get() {
 gitee_get() {
   local path="$1" tmp code
   tmp="$(mktemp)"
-  code="$(curl -sS -G -o "$tmp" -w '%{http_code}' \
+  code="$(curl -sS -G "${GITEE_CURL_OPTS[@]}" -o "$tmp" -w '%{http_code}' \
     --data-urlencode "access_token=${GITEE_ACCESS_TOKEN}" \
     "${GITEE_API}${path}")" || {
     rm -f "$tmp"
@@ -201,7 +226,7 @@ gitee_post() {
   shift
   local tmp code kv
   tmp="$(mktemp)"
-  local -a args=(-sS -o "$tmp" -w '%{http_code}' -X POST)
+  local -a args=(-sS "${GITEE_PROXY_OPTS[@]}" "${GITEE_POST_OPTS[@]}" -o "$tmp" -w '%{http_code}' -X POST)
   args+=(--data-urlencode "access_token=${GITEE_ACCESS_TOKEN}")
   for kv in "$@"; do
     args+=(--data-urlencode "$kv")
@@ -216,7 +241,8 @@ gitee_post() {
     echo "error: Gitee POST ${path} -> HTTP ${code}" >&2
     sed -n '1,5p' "$tmp" >&2 || true
     rm -f "$tmp"
-    return 1
+    # 2 = the API answered and rejected the request; retrying cannot help.
+    return 2
   fi
   cat "$tmp"
   rm -f "$tmp"
@@ -226,7 +252,7 @@ gitee_post() {
 gitee_delete() {
   local path="$1" tmp code
   tmp="$(mktemp)"
-  code="$(curl -sS -o "$tmp" -w '%{http_code}' -X DELETE \
+  code="$(curl -sS "${GITEE_CURL_OPTS[@]}" "${GITEE_POST_OPTS[@]}" -o "$tmp" -w '%{http_code}' -X DELETE \
     --data-urlencode "access_token=${GITEE_ACCESS_TOKEN}" \
     "${GITEE_API}${path}")" || {
     rm -f "$tmp"
@@ -267,23 +293,52 @@ find_gitee_release() {
 # Log output goes to stderr so the id stays clean under $(...).
 # On success also sets RELEASE_URL from the response.
 create_gitee_release() {
-  local tag="$1" name="$2" body="$3" prerelease="$4" resp id
+  local tag="$1" name="$2" body="$3" prerelease="$4" resp="" id attempt rc
   echo "Creating Gitee release ${tag} ..." >&2
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "  [dry-run] POST ${GITEE_API}/releases (tag_name=${tag} name=${name} prerelease=${prerelease} target_commitish=${GITEE_TARGET_COMMITISH})" >&2
     printf '%s\n' "dry-run"
     return 0
   fi
-  resp="$(gitee_post "/releases" \
-    "tag_name=${tag}" \
-    "name=${name}" \
-    "body=${body}" \
-    "prerelease=${prerelease}" \
-    "target_commitish=${GITEE_TARGET_COMMITISH}")"
-  id="$(jq -r '.id // empty' <<<"$resp")"
+  # Retry transient transport failures. Before each retry, look for the release:
+  # a create that failed on the response path may still have landed server-side,
+  # and re-POSTing it would then fail on the duplicate tag.
+  for attempt in 1 2 3; do
+    rc=0
+    resp="$(gitee_post "/releases" \
+      "tag_name=${tag}" \
+      "name=${name}" \
+      "body=${body}" \
+      "prerelease=${prerelease}" \
+      "target_commitish=${GITEE_TARGET_COMMITISH}")" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      break
+    fi
+    # rc=2 means Gitee answered with a rejection (bad token, invalid target
+    # branch, ...): retrying the same request would only repeat the error.
+    if [[ "$rc" -ne 1 ]]; then
+      break
+    fi
+    if [[ "$attempt" -lt 3 ]]; then
+      id="$(find_gitee_release "$tag" || true)"
+      if [[ -n "$id" ]]; then
+        echo "WARN: create failed but ${tag} exists on Gitee (id=${id}); continuing." >&2
+        RELEASE_URL="https://gitee.com/${GITEE_OWNER}/${GITEE_REPO}/releases/${tag}"
+        printf '%s\n' "$id"
+        return 0
+      fi
+      echo "  retrying in 3s (attempt $((attempt + 1))/3) ..." >&2
+      sleep 3
+    fi
+  done
+  id="$(jq -r '.id // empty' <<<"${resp:-{}}")"
   if [[ -z "$id" ]]; then
     echo "error: Gitee create release returned no id" >&2
-    printf '%s\n' "$resp" >&2
+    printf '%s\n' "${resp:-}" >&2
+    echo "hint: re-run the same command. Anything removed by \`--force\` stays" >&2
+    echo "hint: removed until a create succeeds, so the re-run is safe to repeat." >&2
+    echo "hint: if it keeps failing behind a proxy, keep Gitee direct (unset" >&2
+    echo "hint: GITEE_USE_PROXY) or check https://gitee.com/api/v5 status." >&2
     exit 1
   fi
   RELEASE_URL="$(jq -r '.html_url // empty' <<<"$resp")"
@@ -292,30 +347,48 @@ create_gitee_release() {
 
 # Upload a single asset file to a Gitee release.
 upload_asset() {
-  local release_id="$1" file="$2" name="$3" tmp code
+  local release_id="$1" file="$2" name="$3" tmp code attempt attached
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "  [dry-run] upload ${name} to Gitee release (would POST attach_files)" >&2
     return 0
   fi
-  echo "  uploading ${name} ..."
-  tmp="$(mktemp)"
-  code="$(curl -sS -o "$tmp" -w '%{http_code}' -X POST \
-    -F "access_token=${GITEE_ACCESS_TOKEN}" \
-    -F "file=@${file}" \
-    -F "filename=${name}" \
-    "${GITEE_API}/releases/${release_id}/attach_files")" || {
-    rm -f "$tmp"
-    echo "error: attach upload failed for ${name}" >&2
-    return 1
-  }
-  if [[ "$code" != "2"* ]]; then
-    echo "error: Gitee attach_files ${name} -> HTTP ${code}" >&2
+  # A big multipart POST is the most likely request to be cut mid-handshake, so
+  # retry it and confirm via the attachment list before re-uploading (a retry
+  # after a lost response would leave a duplicate attachment).
+  for attempt in 1 2 3; do
+    echo "  uploading ${name} ... (attempt ${attempt}/3)"
+    tmp="$(mktemp)"
+    code="$(curl -sS "${GITEE_PROXY_OPTS[@]}" "${GITEE_POST_OPTS[@]}" -o "$tmp" -w '%{http_code}' -X POST \
+      -F "access_token=${GITEE_ACCESS_TOKEN}" \
+      -F "file=@${file}" \
+      -F "filename=${name}" \
+      "${GITEE_API}/releases/${release_id}/attach_files")" || code=""
+    if [[ "$code" == "2"* ]]; then
+      rm -f "$tmp"
+      echo "  uploaded ${name}"
+      return 0
+    fi
+    echo "error: Gitee attach_files ${name} -> HTTP ${code:-curl failure}" >&2
     sed -n '1,5p' "$tmp" >&2 || true
     rm -f "$tmp"
-    return 1
-  fi
-  rm -f "$tmp"
-  echo "  uploaded ${name}"
+    if [[ "$attempt" -lt 3 ]]; then
+      attached="$(gitee_get "/releases/${release_id}" 2>/dev/null \
+        | jq -r --arg n "$name" '[.attach_files[]? | select(.name == $n)] | length' 2>/dev/null || true)"
+      if [[ "${attached:-0}" -gt 0 ]]; then
+        echo "  ${name} is already attached; continuing." >&2
+        return 0
+      fi
+      # Retry only transport failures (empty code) and 5xx; a 4xx means the API
+      # rejected the upload and will reject it again.
+      if [[ -n "$code" && "$code" != 5* ]]; then
+        break
+      fi
+      echo "  retrying in 3s ..." >&2
+      sleep 3
+    fi
+  done
+  echo "error: giving up on ${name}" >&2
+  return 1
 }
 
 # Verify the Gitee release has exactly the expected asset names.
