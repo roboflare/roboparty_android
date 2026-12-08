@@ -1,11 +1,9 @@
 package roboparty.client
 
-import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -22,7 +20,8 @@ object TlsPinTrust {
         require(pin.length == 64 && pin.all { it in '0'..'9' || it in 'a'..'f' }) {
             "TLS SPKI pin must be 64 hex characters"
         }
-        val pinBase64 = Base64.getEncoder().encodeToString(hexToBytes(pin))
+        // The trust manager enforces the SPKI pin during the TLS handshake, so a pinned
+        // connection cannot be established at all unless the leaf key matches.
         val trustManager = PinnedTrustManager(pin)
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(trustManager), null)
@@ -32,13 +31,9 @@ object TlsPinTrust {
             .readTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .pingInterval(10, TimeUnit.SECONDS)
-            .certificatePinner(CertificatePinner.Builder().add(host, "sha256/$pinBase64").build())
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .build()
     }
-
-    private fun hexToBytes(hex: String): ByteArray =
-        ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
 }
 

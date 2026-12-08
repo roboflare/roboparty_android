@@ -131,7 +131,7 @@ class PairingUriParserTest {
         assertEquals(5_000, client.readTimeoutMillis)
         assertEquals(5_000, client.writeTimeoutMillis)
         assertEquals(10_000, client.pingIntervalMillis)
-        assertNotNull(client.certificatePinner)
+        assertEquals(64, TlsPinTrust.normalise("sha256:${"A".repeat(64)}").length)
 
         listOf("a".repeat(63), "a".repeat(63) + "g", "a".repeat(66)).forEach { pin ->
             assertEquals(

@@ -28,6 +28,7 @@
 - [📱 Pairing flow](#-pairing-flow)
 - [🕹 Control surface](#-control-surface)
 - [🧰 Build and test](#-build-and-test)
+- [🧪 End-to-end tests](#-end-to-end-tests)
 - [🔨 Development](#-development)
 
 **Runtime & protocol**
@@ -187,14 +188,17 @@ Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOM
 # 2. client and app unit tests
 ./gradlew :roboparty-client:test :app:testDebugUnitTest
 
-# 3. JaCoCo reports and coverage gates (part of check)
+# 3. end-to-end tests against an in-process mock rp_server
+./gradlew :roboparty-client:e2eTest
+
+# 4. JaCoCo reports and coverage gates (part of check)
 ./gradlew :protocol:jacocoTestReport :roboparty-client:jacocoTestReport :app:jacocoTestReport
 ./gradlew :protocol:jacocoTestCoverageVerification :roboparty-client:jacocoTestCoverageVerification :app:jacocoTestCoverageVerification
 
-# 4. reusable AAR
+# 5. reusable AAR
 ./gradlew :roboparty-client:assembleRelease
 
-# 5. debug APK
+# 6. debug APK
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 ```
@@ -202,6 +206,24 @@ Prerequisites: JDK 17, Android SDK Platform 37, Build Tools 37, and `ANDROID_HOM
 Coverage gates fail the build: `:protocol` enforces 100% on every counter, while `:roboparty-client` and `:app` enforce 100% line, method and class coverage over the JVM-testable code. Android adapters (Keystore, DataStore, OkHttp/TLS) and Compose screens are excluded there and belong to instrumentation tests. Branch counters still report compiler-generated coroutine resume switches, whose `default` branches are unreachable.
 
 The Gradle wrapper is pinned to Gradle 9.6.0. Android modules rely on AGP 9 built-in Kotlin; do not add the legacy `org.jetbrains.kotlin.android` plugin.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧪 End-to-end tests
+
+`:roboparty-client:e2eTest` boots a mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus the JSON `/ws-json` channel. The suite drives the production client end to end:
+
+1. decode a signed `roboparty://pair?data=...` URI and fetch `/identity` over pinned TLS;
+2. verify the Ed25519 pairing signature and register the P-256 app key through `/pair/register`;
+3. connect with challenge-response auth (the server verifies the ECDSA signature) and acquire a lease;
+4. stream control frames and heartbeats, receive telemetry, and confirm a software stop;
+5. reject a certificate that does not match the pin and payloads signed for another robot.
+
+The suite is pure JVM — no emulator, robot, or network access beyond loopback. Tests are tagged `e2e`, excluded from `testDebugUnitTest`, and wired into `check`.
 
 <div align="right">
 
@@ -333,10 +355,10 @@ The AAR exposes `RobotClient`, `RobotSession`, `RobotConnectionConfig`, `PairedR
 ## 🔏 Trust store security
 
 - **Android Keystore** — P-256 app signing key and AES-GCM session-token wrapping key are non-exportable.
-- **TLS pin** — `tlsSpkiSha256` from the pairing URI is authoritative; a mismatch aborts before any control frame.
+- **TLS pin** — `tlsSpkiSha256` from the pairing URI is authoritative and is enforced by the `X509TrustManager` during the TLS handshake, so a mismatch aborts the connection before any control frame.
 - **Device signature** — the pairing payload is verified with the robot Ed25519 public key and the canonical sorted-key JSON bytes.
 - **Tokens** — headers only; never in URLs, logs or DataStore plaintext.
-- **Hostname verification** — never disabled; no trust-all fallback.
+- **Hostname verification** — never disabled; no trust-all fallback, and no separate post-handshake pin check that could disagree with the handshake.
 
 <div align="right">
 

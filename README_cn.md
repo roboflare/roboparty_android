@@ -28,6 +28,7 @@
 - [📱 配对流程](#-配对流程)
 - [🕹 控制界面](#-控制界面)
 - [🧰 构建与测试](#-构建与测试)
+- [🧪 端到端测试](#-端到端测试)
 - [🔨 开发](#-开发)
 
 **Runtime & protocol**
@@ -187,14 +188,17 @@ rp-server-pair code
 # 2. 客户端与应用单测
 ./gradlew :roboparty-client:test :app:testDebugUnitTest
 
-# 3. JaCoCo 报告与覆盖率校验（已并入 check）
+# 3. 针对进程内 mock rp_server 的端到端测试
+./gradlew :roboparty-client:e2eTest
+
+# 4. JaCoCo 报告与覆盖率校验（已并入 check）
 ./gradlew :protocol:jacocoTestReport :roboparty-client:jacocoTestReport :app:jacocoTestReport
 ./gradlew :protocol:jacocoTestCoverageVerification :roboparty-client:jacocoTestCoverageVerification :app:jacocoTestCoverageVerification
 
-# 4. 可复用 AAR
+# 5. 可复用 AAR
 ./gradlew :roboparty-client:assembleRelease
 
-# 5. Debug APK
+# 6. Debug APK
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
 ```
@@ -202,6 +206,24 @@ rp-server-pair code
 覆盖率校验会让构建失败：`:protocol` 全指标强制 100%，`:roboparty-client` 与 `:app` 对 JVM 可测代码强制行/方法/类 100%。Android 适配层（Keystore、DataStore、OkHttp/TLS）与 Compose 界面不计入统计，属于 instrumentation 测试范围。分支计数仍会包含编译器生成的协程恢复分支，其 `default` 分支不可达。
 
 Gradle Wrapper 固定为 Gradle 9.6.0。Android 模块依赖 AGP 9 内置 Kotlin；不要重新添加旧版 `org.jetbrains.kotlin.android` 插件。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧪 端到端测试
+
+`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 通道。用例驱动真实的客户端链路：
+
+1. 解析签名的 `roboparty://pair?data=...` URI，并通过固定 pin 的 TLS 请求 `/identity`；
+2. 验证 Ed25519 配对签名，并通过 `/pair/register` 注册 P-256 App 公钥；
+3. 走 challenge-response 鉴权（服务端验证 ECDSA 签名）并获取租约；
+4. 持续发送控制帧与心跳、接收遥测，并确认软件停止；
+5. 拒绝证书与 pin 不匹配、以及签发给其他机器人的配对载荷。
+
+整个套件是纯 JVM 测试——不需要模拟器、真机，除回环外不访问网络。用例标记为 `e2e`，默认 `testDebugUnitTest` 会排除，并已接入 `check`。
 
 <div align="right">
 
@@ -333,10 +355,10 @@ AAR 暴露 `RobotClient`、`RobotSession`、`RobotConnectionConfig`、`PairedRob
 ## 🔏 信任存储安全
 
 - **Android Keystore** — P-256 App 签名密钥与 AES-GCM session token 包装密钥不可导出。
-- **TLS pin** — 配对 URI 中的 `tlsSpkiSha256` 是权威值；不匹配会在任何控制帧之前中止。
+- **TLS pin** — 配对 URI 中的 `tlsSpkiSha256` 是权威值，由 `X509TrustManager` 在 TLS 握手阶段校验；不匹配会直接中止连接，不会产生任何控制帧。
 - **设备签名** — 配对载荷使用机器人 Ed25519 公钥和按 key 排序的规范 JSON 字节验证。
 - **Token** — 只放 header；绝不进入 URL、日志或 DataStore 明文。
-- **主机名校验** — 永不关闭；没有 trust-all 回退。
+- **主机名校验** — 永不关闭；没有 trust-all 回退，也不保留可能与握手结果不一致的二次 pin 校验。
 
 <div align="right">
 

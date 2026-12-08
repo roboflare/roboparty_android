@@ -32,7 +32,10 @@ android {
     }
 
     testOptions {
-        unitTests.all(Test::useJUnitPlatform)
+        unitTests.all {
+            // End-to-end tests boot their own TLS server and run from the dedicated e2eTest task.
+            it.useJUnitPlatform { excludeTags("e2e") }
+        }
     }
 
     compileOptions {
@@ -58,6 +61,8 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
 }
 
 val debugClassesDir = layout.buildDirectory
@@ -112,4 +117,17 @@ tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
             }
         }
     }
+}
+
+afterEvaluate {
+    val unitTest = tasks.named<Test>("testDebugUnitTest").get()
+    tasks.register<Test>("e2eTest") {
+        group = "verification"
+        description = "End-to-end tests over real HTTPS/WSS against an in-process mock rp_server."
+        testClassesDirs = unitTest.testClassesDirs
+        classpath = unitTest.classpath
+        useJUnitPlatform { includeTags("e2e") }
+        shouldRunAfter(unitTest)
+    }
+    tasks.named("check") { dependsOn("e2eTest") }
 }
