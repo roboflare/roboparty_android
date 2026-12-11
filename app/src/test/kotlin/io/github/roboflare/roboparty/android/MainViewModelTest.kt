@@ -59,6 +59,7 @@ private class FakeSession : RobotSessionApi {
     val inputs = mutableListOf<ControlInput>()
     val moves = mutableListOf<Direction>()
     var failure: Throwable? = null
+    var closeFailure: Throwable? = null
 
     override suspend fun connect(bearerToken: String?) {
         delay(1)
@@ -133,6 +134,7 @@ private class FakeSession : RobotSessionApi {
     override suspend fun close() {
         delay(1)
         calls += "close"
+        closeFailure?.let { throw it }
     }
 
     override fun updateInput(input: ControlInput) {
@@ -156,6 +158,7 @@ private class FakeGateway : RobotGateway {
     val connections = mutableListOf<Triple<String?, Int?, String?>>()
     val transports = mutableListOf<TransportKind>()
     var clearCalls = 0
+    var clearFailure: Throwable? = null
 
     override suspend fun pairedRobot(): PairedRobot? {
         delay(1)
@@ -184,6 +187,7 @@ private class FakeGateway : RobotGateway {
     override suspend fun clear() {
         delay(1)
         clearCalls++
+        clearFailure?.let { throw it }
     }
 }
 
@@ -824,5 +828,129 @@ class MainViewModelTest {
 
         viewModel.actions().onProtoButton(ProtoButton.LS, false)
         assertEquals(setOf(ProtoButton.START), viewModel.uiState.value.input.protoButtons)
+    }
+
+    @Test
+    fun `proto commands without a session are no-ops`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+        val actions = viewModel.actions()
+        actions.onPolicyNameChange("walk")
+        actions.onSkillActionIdChange("wave")
+        actions.onServiceTokenChange("service-token")
+
+        actions.onPolicyStart()
+        actions.onPolicyStop()
+        actions.onReset()
+        actions.onSkillAction()
+        actions.onProtoButton(ProtoButton.LS, true)
+        advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.message)
+        assertNull(viewModel.uiState.value.skillSentRequestId)
+    }
+
+    @Test
+    fun `session failures surface for every delegated action`() = runTest(dispatcher) {
+        val session = FakeSession().apply { failure = IllegalStateException("action failed") }
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+        val actions = viewModel.actions()
+        actions.onPolicyNameChange("walk")
+        actions.onSkillActionIdChange("wave")
+        actions.onServiceTokenChange("service-token")
+
+        actions.onAcquire()
+        actions.onRelease()
+        actions.onStop()
+        actions.onClearStop()
+        actions.onEnable()
+        actions.onPolicyStart()
+        actions.onPolicyStop()
+        actions.onReset()
+        actions.onSkillAction()
+        advanceUntilIdle()
+
+        assertEquals("action failed", viewModel.uiState.value.message)
+        assertNull(viewModel.uiState.value.skillSentRequestId)
+    }
+
+    @Test
+    fun `show pair and clear credentials tolerate teardown failures`() = runTest(dispatcher) {
+        val session = FakeSession().apply {
+            closeFailure = IllegalStateException("close failed")
+            failure = IllegalStateException("release failed")
+            state.value = SessionState(phase = SessionPhase.LEASED, leased = true)
+        }
+        val gateway = FakeGateway().apply {
+            this.session = session
+            clearFailure = IllegalStateException("clear failed")
+        }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onShowPair()
+        advanceUntilIdle()
+        assertEquals(AppScreen.PAIR, viewModel.uiState.value.screen)
+        assertTrue(session.calls.contains("release"))
+
+        viewModel.actions().onClearCredentials()
+        advanceUntilIdle()
+        assertEquals(1, gateway.clearCalls)
+        assertTrue(session.calls.contains("close"))
+        assertEquals("已清除凭据，请重新配对", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `reconnect closes the previous session and tolerates its failure`() = runTest(dispatcher) {
+        val first = FakeSession().apply { closeFailure = IllegalStateException("old close failed") }
+        val second = FakeSession()
+        val gateway = FakeGateway().apply { session = first }
+        val viewModel = MainViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+        gateway.session = second
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        assertTrue(first.calls.contains("close"))
+        assertEquals(AppScreen.CONTROL, viewModel.uiState.value.screen)
+    }
+
+    @Test
+    fun `background release is idempotent and tolerates failures`() = runTest(dispatcher) {
+        val session = FakeSession().apply { failure = IllegalStateException("release failed") }
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.onBackground()
+        viewModel.onBackground()
+        advanceTimeBy(5_000)
+        advanceUntilIdle()
+
+        assertEquals(1, session.calls.count { it == "release" })
+    }
+
+    @Test
+    fun `closing without a session and an equal version are safe`() = runTest(dispatcher) {
+        val manifest = UpdateInfo(
+            "9.9.9",
+            BuildConfig.VERSION_CODE.toLong(),
+            "https://example.test/same.apk",
+        )
+        val viewModel = MainViewModel(FakeGateway(), FakeUpdateSource(manifest))
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.uiState.value.updateAvailable)
+        viewModel.close()
+        advanceUntilIdle()
     }
 }
