@@ -5,15 +5,17 @@
 #
 # Expected GitHub release assets (per tag vV), from
 # roboparty_android/.github/workflows/release.yml:
-#   roboparty-android-V.apk           signed release APK
-#   roboparty-android-V-unsigned.apk  release APK when keystore secrets are
-#                                     absent (the workflow then warns instead
-#                                     of signing)
-# Only one of the two is produced per release. (The script mirrors every GitHub
-# asset verbatim, so this list is informational.)
+#   roboparty-android-V.apk                    signed release APK
+#   roboparty-client-V.aar                     client Maven artifact
+#   roboparty-client-V.pom                     client POM
+#   roboparty-client-V-consumer-rules.pro       AAR consumer ProGuard rules
+#   roboparty-protocol-V.jar                    transitive protocol artifact
+#   roboparty-protocol-V.pom                    protocol POM
+#   SHA256SUMS.txt                              checksums for all artifacts
 #
-# roboparty_android has no self-updater manifest, so every asset is copied as-is
-# and no checksum file is rewritten.
+# update-manifest.json lives in the repository (not in the release assets) and
+# is bumped by scripts/bump_version.sh. The sync script copies release assets
+# verbatim and does not rewrite that manifest or SHA256SUMS.txt.
 #
 # Usage:
 #   scripts/sync-release.sh --dry-run

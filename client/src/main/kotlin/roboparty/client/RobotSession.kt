@@ -25,6 +25,7 @@ import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.JsonMessages
 import roboparty.protocol.LeaseState
+import roboparty.protocol.ProtoMessages
 import roboparty.protocol.ProtocolException
 import roboparty.protocol.ServerErrors
 import roboparty.protocol.ServerEvent
@@ -32,6 +33,7 @@ import roboparty.protocol.StopAck
 import roboparty.protocol.StopFailedException
 import roboparty.protocol.StopStatus
 import roboparty.protocol.TransportException
+import roboparty.protocol.TransportKind
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -124,6 +126,27 @@ class RobotSession(
         _state.value = SessionState(SessionPhase.CONNECTING)
         startInbound()
 
+        // `/ws` authenticates during the HTTP upgrade with Bearer only; there is no
+        // challenge/auth_result handshake on the protobuf channel.
+        if (config.transport == TransportKind.PROTO) {
+            if (bearerToken.isNullOrBlank()) {
+                throw AuthException("bearer token required for protobuf transport", "AUTH_REQUIRED")
+            }
+            transport.connect(bearerToken)
+            val connEvent = awaitEvent({ it is ServerEvent.ConnEvent }, AUTH_TIMEOUT_MS)
+            val conn = (connEvent as ServerEvent.ConnEvent).value
+            if (conn.protocolVersion < 2) {
+                throw ProtocolException("rp_server protocol v2 required, got ${conn.protocolVersion}")
+            }
+            sessionToken = bearerToken
+            _state.value = _state.value.copy(
+                phase = SessionPhase.IDLE,
+                protocolVersion = conn.protocolVersion,
+                features = conn.features,
+            )
+            return
+        }
+
         if (bearerToken.isNullOrBlank()) {
             val key = appKey ?: throw AuthException("app key required for challenge auth", "AUTH_REQUIRED")
             _state.value = _state.value.copy(phase = SessionPhase.AUTHENTICATING)
@@ -165,8 +188,8 @@ class RobotSession(
             val event = awaitEvent({ isLeaseGrant(it) }, RESPONSE_TIMEOUT_MS)
             val lease = (event as ServerEvent.LeaseEvent).value
             ServerErrors.fromLeaseStatus(lease.status)?.let { throw it }
-            require(lease.status?.lowercase() == "acquired") {
-                "unexpected lease response: ${lease.status}"
+            if (lease.status?.lowercase() != "acquired") {
+                throw ProtocolException("unexpected lease response: ${lease.status}")
             }
             leased = true
             applyLeaseHint(lease)
@@ -303,6 +326,66 @@ class RobotSession(
         _lastError.value = null
     }
 
+    override suspend fun policyStart(name: String) {
+        requireProto()
+        if (!leased) acquire()
+        val event = sendProto(
+            ProtoMessages.policy(name, start = true, sequence = sequence.incrementAndGet(), deviceId = deviceId(), nowMs = System.currentTimeMillis()),
+        ) { it is ServerEvent.PolicyEvent }
+        val status = (event as ServerEvent.PolicyEvent).value
+        if (status.state == "STATE_FAIL") {
+            throw TransportException(status.message.ifBlank { "policy start failed" }, "POLICY_FAILED")
+        }
+    }
+
+    override suspend fun policyStop(name: String) {
+        requireProto()
+        val event = sendProto(
+            ProtoMessages.policy(name, start = false, sequence = sequence.incrementAndGet(), deviceId = deviceId(), nowMs = System.currentTimeMillis()),
+        ) { it is ServerEvent.PolicyEvent }
+        val status = (event as ServerEvent.PolicyEvent).value
+        if (status.state == "STATE_FAIL") {
+            throw TransportException(status.message.ifBlank { "policy stop failed" }, "POLICY_FAILED")
+        }
+    }
+
+    override suspend fun reset(token: String?) {
+        requireProto()
+        if (!leased) acquire()
+        val event = sendProto(
+            ProtoMessages.reset(token.orEmpty(), sequence.incrementAndGet(), deviceId(), System.currentTimeMillis()),
+        ) { it is ServerEvent.ResetEvent }
+        if (!(event as ServerEvent.ResetEvent).value.ok) {
+            throw AuthException("reset rejected: admin scope required", "FORBIDDEN")
+        }
+    }
+
+    override suspend fun skillAction(actionId: String, requestId: String) {
+        requireProto()
+        if (!leased) acquire()
+        // rp_server's binary /ws handler logs skill_action and sends no response.
+        transport.sendBinary(
+            ProtoMessages.skill(actionId, requestId, sequence.incrementAndGet(), deviceId(), System.currentTimeMillis()),
+        )
+    }
+
+    private fun requireProto() {
+        if (config.transport != TransportKind.PROTO) {
+            throw UnsupportedOperationException("command requires the protobuf transport")
+        }
+    }
+
+    private fun deviceId(): String = appKey?.appKeyId ?: config.host
+
+    private suspend fun sendProto(
+        bytes: ByteArray,
+        predicate: (ServerEvent) -> Boolean,
+    ): ServerEvent {
+        ensureConnected()
+        transport.sendBinary(bytes)
+        return awaitEvent(predicate, RESPONSE_TIMEOUT_MS)
+    }
+
     override suspend fun close() {
         if (closedIntentionally) return
         closedIntentionally = true
@@ -380,6 +463,20 @@ class RobotSession(
         when (event) {
             is ServerEvent.AuthResultEvent -> {
                 _state.value = _state.value.copy(features = event.value.features)
+            }
+
+            is ServerEvent.ConnEvent -> {
+                _state.value = _state.value.copy(features = event.value.features)
+            }
+
+            is ServerEvent.PolicyEvent -> {
+                if (event.value.state == "STATE_FAIL") {
+                    _lastError.value = event.value.message.ifBlank { "policy failed" }
+                }
+            }
+
+            is ServerEvent.ResetEvent -> {
+                if (!event.value.ok) _lastError.value = "reset rejected"
             }
 
             is ServerEvent.LeaseEvent -> {
@@ -578,9 +675,14 @@ class RobotSession(
 
     private suspend fun sendControlFrame(input: ControlInput, force: Boolean = false) {
         if (!leased && !force) return
-        transport.send(
-            JsonMessages.encode(JsonMessages.control(sequence.incrementAndGet(), input))
-        )
+        val next = sequence.incrementAndGet()
+        if (config.transport == TransportKind.PROTO) {
+            transport.sendBinary(
+                ProtoMessages.control(input, next, deviceId(), System.currentTimeMillis()),
+            )
+        } else {
+            transport.send(JsonMessages.encode(JsonMessages.control(next, input)))
+        }
     }
 
     /** Only the three documented telemetry channels are kept in the export history. */

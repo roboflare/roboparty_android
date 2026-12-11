@@ -5,9 +5,14 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     jacoco
+    `maven-publish`
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.serialization)
 }
+
+group = "io.github.roboflare"
+// Keep in sync with app/build.gradle.kts and update-manifest.json via scripts/bump_version.sh.
+version = "0.6.0"
 
 android {
     namespace = "roboparty.client"
@@ -20,6 +25,12 @@ android {
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles("consumer-rules.pro")
+    }
+
+    // AGP only exposes a release SoftwareComponent when the variant is declared here.
+    publishing {
+        singleVariant("release")
     }
 
     buildTypes {
@@ -34,7 +45,7 @@ android {
     testOptions {
         unitTests.all {
             // End-to-end tests boot their own TLS server and run from the dedicated e2eTest task.
-            it.useJUnitPlatform { excludeTags("e2e") }
+            it.useJUnitPlatform { excludeTags("e2e", "real-server") }
         }
     }
 
@@ -147,4 +158,48 @@ afterEvaluate {
         shouldRunAfter(unitTest)
     }
     tasks.named("check") { dependsOn("e2eTest") }
+
+    tasks.register<Test>("realServerContractTest") {
+        group = "verification"
+        description = "Contract test against a real rp_server; enabled by ROBOPARTY_PAIRING_URI."
+        testClassesDirs = unitTest.testClassesDirs
+        classpath = unitTest.classpath
+        useJUnitPlatform { includeTags("real-server") }
+        shouldRunAfter(unitTest, tasks.named("e2eTest"))
+    }
+
+    publishing {
+        publications {
+            create<MavenPublication>("release") {
+                groupId = "io.github.roboflare"
+                artifactId = "roboparty-client"
+                version = project.version.toString()
+                pom {
+                    name.set("roboparty-client")
+                    description.set("Android client protocol and control library for roboparty robots.")
+                    url.set("https://github.com/roboflare/roboparty_android")
+                    licenses {
+                        license {
+                            name.set("MIT License")
+                            url.set("https://opensource.org/licenses/MIT")
+                        }
+                    }
+                }
+            }
+        }
+        repositories {
+            mavenLocal()
+            maven {
+                name = "buildRepo"
+                url = uri(rootProject.layout.buildDirectory.dir("repo"))
+            }
+        }
+    }
+
+    // The release component is registered by AGP after this script is evaluated.
+    afterEvaluate {
+        publishing.publications.named<MavenPublication>("release") {
+            from(components["release"])
+        }
+    }
 }

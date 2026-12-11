@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RoboParty</string>
+    <string name="app_title">RoboParty · roboto origin</string>
+    <string name="action_pair">Pair</string>
+
+    <string name="pair_title">Connect to roboto origin</string>
+    <string name="pair_intro">WiFi/WSS control only. Run rp-server-pair code on the robot and paste the generated roboparty://pair URI below.</string>
+    <string name="pairing_uri">Pairing URI</string>
+    <string name="robot_host">Robot address</string>
+    <string name="port">Port</string>
+    <string name="service_token">Service token (optional, development only)</string>
+    <string name="pair_busy">Working...</string>
+    <string name="pair_save">Pair and save</string>
+    <string name="clear_credentials">Clear credentials and pair again</string>
+    <string name="connect_control">Connect control</string>
+    <string name="paired_summary">Paired: %1$s · TLS pin %2$s...</string>
+    <string name="transport_label">Transport</string>
+    <string name="transport_json">JSON (/ws-json)</string>
+    <string name="transport_proto">Protobuf (/ws)</string>
+
+    <string name="status">State: %1$s</string>
+    <string name="protocol_version">Protocol version: %1$s</string>
+    <string name="capabilities">Features: %1$s</string>
+    <string name="none_short">none</string>
+    <string name="unknown">unknown</string>
+    <string name="lease">Lease: %1$s%2$s</string>
+    <string name="lease_ttl"> · TTL %1$dms</string>
+    <string name="error">Error: %1$s</string>
+    <string name="connect">Connect</string>
+    <string name="release_control">Release control</string>
+    <string name="acquire_control">Acquire control</string>
+    <string name="enable_sequence">Enable X-A-B</string>
+    <string name="clear_estop">Clear E-stop</string>
+    <string name="estop">E-stop</string>
+    <string name="session_error_hint">Session disconnected. Tap Connect to establish a new session.</string>
+    <string name="stop_confirm_title">Confirm E-stop?</string>
+    <string name="stop_confirm_text">The server only confirms a software stop; this does not cut motor power.</string>
+    <string name="reset_confirm_title">Restart the robot?</string>
+    <string name="reset_confirm_text">Restart needs an admin service token and interrupts the current control session.</string>
+    <string name="confirm">Confirm</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="policy_label">Policy name</string>
+    <string name="policy_start">Start policy</string>
+    <string name="policy_stop">Stop policy</string>
+    <string name="reset">Restart robot</string>
+    <string name="skill_action_label">Action ID</string>
+    <string name="skill_action_send">Send action (logged only)</string>
+    <string name="skill_sent">Action sent: %1$s (physical execution is not confirmed)</string>
+    <string name="require_policy_name">Enter a policy name</string>
+    <string name="require_skill_id">Enter an action ID</string>
+    <string name="require_service_token">Enter a service token (admin scope required)</string>
+
+    <string name="dpad_up">D-pad up</string>
+    <string name="dpad_down">D-pad down</string>
+    <string name="dpad_left">D-pad left</string>
+    <string name="dpad_right">D-pad right</string>
+    <string name="joystick">Joystick: drag to move</string>
+    <string name="game_button">Button %1$s</string>
+    <string name="extra_buttons">Extra buttons (Protobuf only)</string>
+    <string name="proto_button">Protobuf button %1$s</string>
+
+    <string name="direction_title">Direction (held until changed or stopped)</string>
+    <string name="direction_forward">Forward</string>
+    <string name="direction_left">Left</string>
+    <string name="direction_stop">Stop</string>
+    <string name="direction_right">Right</string>
+    <string name="direction_back">Back</string>
+    <string name="buttons_title">Buttons</string>
+    <string name="trigger_lt">LT / yaw: %1$s</string>
+    <string name="trigger_rt">RT / yaw: %1$s</string>
+
+    <string name="telemetry_title">Telemetry</string>
+    <string name="telemetry_summary">Summary: %1$s</string>
+    <string name="telemetry_none">No telemetry</string>
+    <string name="telemetry_voltage">Voltage: %1$s</string>
+    <string name="telemetry_quat">IMU quat: %1$s</string>
+    <string name="telemetry_export">Export telemetry (%1$d frames)</string>
+    <string name="export_subject">roboparty telemetry</string>
+    <string name="export_chooser">Export telemetry</string>
+    <string name="update_available">New version available: %1$s</string>
+    <string name="update_open">Open release page</string>
+</resources>

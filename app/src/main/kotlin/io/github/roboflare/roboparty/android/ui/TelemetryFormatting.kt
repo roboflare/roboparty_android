@@ -26,11 +26,12 @@ object TelemetryFormatting {
         return "${ids.trim('[', ']').split(',').count { it.isNotBlank() }}"
     }
 
+    /** Locale-neutral, machine-readable text; the UI adds localized labels. */
     fun summary(snapshot: TelemetrySnapshot): String = listOfNotNull(
-        soc(snapshot)?.let { "电量 $it" },
-        voltage(snapshot),
-        motorCount(snapshot)?.let { "$it 个电机" },
-    ).joinToString(" · ").ifBlank { "暂无遥测" }
+        soc(snapshot)?.let { "soc=$it" },
+        voltage(snapshot)?.let { "voltage=$it" },
+        motorCount(snapshot)?.let { "motors=$it" },
+    ).joinToString(" ").ifBlank { "none" }
 
     private fun number(raw: JsonObject?, key: String): Float? =
         raw?.get(key)?.jsonPrimitive?.content?.toFloatOrNull()

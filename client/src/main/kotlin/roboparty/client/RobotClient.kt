@@ -5,6 +5,7 @@ import roboparty.protocol.AuthException
 import roboparty.protocol.ProtocolException
 import roboparty.protocol.RobopartyException
 import roboparty.protocol.TransportException
+import roboparty.protocol.TransportKind
 
 class RobotClient(
     private val preferences: PairingStore,
@@ -22,8 +23,9 @@ class RobotClient(
         val repository = PairingRepository(config, payload.tlsSpkiSha256.orEmpty())
         val identity = repository.fetchIdentity()
 
-        // `spkiSha256` is the legacy field name older rp_server builds emit.
-        val observedTlsPin = identity.tlsSpkiSha256 ?: identity.spkiSha256
+        // `spkiSha256` is the device Ed25519 key pin, not a TLS pin. Never use it here:
+        // a missing TLS pin must fail closed rather than compare unrelated keys.
+        val observedTlsPin = identity.tlsSpkiSha256
             ?: throw ProtocolException("robot identity has no tlsSpkiSha256")
         if (TlsPinTrust.normalise(observedTlsPin) != TlsPinTrust.normalise(payload.tlsSpkiSha256.orEmpty())) {
             throw ProtocolException("pairing URI TLS pin does not match robot identity")
@@ -56,6 +58,7 @@ class RobotClient(
         host: String?,
         port: Int?,
         serviceToken: String?,
+        transport: TransportKind,
     ): RobotSessionApi {
         val saved = preferences.pairedRobot()
             ?: throw AuthException("no paired robot; scan a pairing URI first", "NOT_PAIRED")
@@ -63,6 +66,7 @@ class RobotClient(
             host = host ?: saved.host,
             port = port ?: saved.port,
             serviceToken = serviceToken,
+            transport = transport,
         )
         val pin = saved.tlsSpkiSha256
         val cached = if (serviceToken.isNullOrBlank()) tokenStore.load() else null

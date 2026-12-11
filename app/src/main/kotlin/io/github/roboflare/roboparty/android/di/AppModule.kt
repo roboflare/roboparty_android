@@ -6,6 +6,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import io.github.roboflare.roboparty.android.HttpUpdateSource
+import io.github.roboflare.roboparty.android.UpdateSource
 import roboparty.client.RobotClient
 import roboparty.client.RobotGateway
 import javax.inject.Singleton
@@ -19,4 +21,8 @@ object AppModule {
 
     @Provides
     fun provideRobotGateway(client: RobotClient): RobotGateway = client
+
+    @Provides
+    @Singleton
+    fun provideUpdateSource(): UpdateSource = HttpUpdateSource()
 }

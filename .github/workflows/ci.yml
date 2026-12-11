@@ -137,6 +137,19 @@ jobs:
       - name: Run end-to-end suite
         run: ./gradlew --console=plain :roboparty-client:e2eTest
 
+      - name: Run real server contract test
+        if: ${{ vars.ROBOPARTY_PAIRING_URI != '' }}
+        env:
+          ROBOPARTY_PAIRING_URI: ${{ vars.ROBOPARTY_PAIRING_URI }}
+          ROBOPARTY_RP_HOST: ${{ vars.ROBOPARTY_RP_HOST }}
+          ROBOPARTY_RP_PORT: ${{ vars.ROBOPARTY_RP_PORT }}
+          ROBOPARTY_SERVICE_TOKEN: ${{ secrets.ROBOPARTY_SERVICE_TOKEN }}
+        run: ./gradlew --console=plain :roboparty-client:realServerContractTest
+
+      - name: Skip real server contract test
+        if: ${{ vars.ROBOPARTY_PAIRING_URI == '' }}
+        run: echo "ROBOPARTY_PAIRING_URI is not configured; skipping real server contract test."
+
       - name: Upload e2e results
         if: always()
         uses: actions/upload-artifact@v4
@@ -174,12 +187,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Assemble debug, release and AAR
+      - name: Assemble debug, release and published libraries
         run: |
           ./gradlew --console=plain \
             :app:assembleDebug \
             :app:assembleRelease \
-            :roboparty-client:assembleRelease
+            :protocol:publishReleasePublicationToBuildRepoRepository \
+            :roboparty-client:publishReleasePublicationToBuildRepoRepository
 
       - name: Lint
         run: ./gradlew --console=plain :app:lintDebug
@@ -201,6 +215,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
             client/build/outputs/aar/*.aar
+            build/repo/io/github/roboflare/**/*
           if-no-files-found: warn
 
   instrumented:

@@ -45,7 +45,7 @@ class TelemetryFormattingTest {
         assertNull(TelemetryFormatting.voltage(snapshot))
         assertNull(TelemetryFormatting.motorCount(snapshot))
         assertNull(TelemetryFormatting.quaternion(TelemetrySnapshot()))
-        assertEquals("暂无遥测", TelemetryFormatting.summary(TelemetrySnapshot()))
+        assertEquals("none", TelemetryFormatting.summary(TelemetrySnapshot()))
     }
 
     @Test
@@ -94,6 +94,6 @@ class TelemetryFormattingTest {
             },
         )
 
-        assertEquals("电量 100% · 8.0 V · 2 个电机", TelemetryFormatting.summary(snapshot))
+        assertEquals("soc=100% voltage=8.0 V motors=2", TelemetryFormatting.summary(snapshot))
     }
 }

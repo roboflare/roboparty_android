@@ -9,18 +9,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.roboflare.roboparty.android.R
 import roboparty.client.TelemetrySnapshot
 
 @Composable
 fun TelemetryPanel(telemetry: TelemetrySnapshot, modifier: Modifier = Modifier) {
+    val summary = TelemetryFormatting.summary(telemetry)
     Card(modifier = modifier) {
         Column(Modifier.padding(12.dp)) {
-            Text("遥测", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.telemetry_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
-            Text("摘要：${TelemetryFormatting.summary(telemetry)}")
-            TelemetryFormatting.voltage(telemetry)?.let { Text("电压：$it") }
-            TelemetryFormatting.quaternion(telemetry)?.let { Text("IMU quat：$it") }
+            if (summary == "none") {
+                Text(stringResource(R.string.telemetry_none))
+            } else {
+                Text(stringResource(R.string.telemetry_summary, summary))
+            }
+            TelemetryFormatting.voltage(telemetry)?.let {
+                Text(stringResource(R.string.telemetry_voltage, it))
+            }
+            TelemetryFormatting.quaternion(telemetry)?.let {
+                Text(stringResource(R.string.telemetry_quat, it))
+            }
         }
     }
 }

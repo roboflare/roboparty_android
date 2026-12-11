@@ -3,8 +3,6 @@ package roboparty.client
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyPairGenerator
-import java.security.PrivateKey
-import java.security.PublicKey
 import java.security.Signature
 import java.util.Base64
 
@@ -55,25 +53,6 @@ class AndroidAppKeyProvider(
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
         generator.initialize(spec)
         return generator.generateKeyPair()
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-}
-
-class FakeAppKeyProvider(
-    private val keyPair: java.security.KeyPair,
-) : AppKeyProvider {
-    override val appKeyId: String = sha256Hex(keyPair.public.encoded).take(16)
-
-    override val publicKeyDerBase64: String =
-        Base64.getEncoder().encodeToString(keyPair.public.encoded)
-
-    override fun sign(message: String): String {
-        val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(keyPair.private)
-        signer.update(message.toByteArray(Charsets.UTF_8))
-        return Base64.getEncoder().encodeToString(signer.sign())
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

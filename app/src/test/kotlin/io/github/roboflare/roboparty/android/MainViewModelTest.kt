@@ -1,13 +1,17 @@
 package io.github.roboflare.roboparty.android
 
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import io.github.roboflare.roboparty.android.ui.TelemetryFormatting
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
@@ -22,7 +26,9 @@ import roboparty.client.TelemetrySnapshot
 import roboparty.protocol.ControlInput
 import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
+import roboparty.protocol.ProtoButton
 import roboparty.protocol.StopAck
+import roboparty.protocol.TransportKind
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -100,6 +106,30 @@ private class FakeSession : RobotSessionApi {
         failure?.let { throw it }
     }
 
+    override suspend fun policyStart(name: String) {
+        delay(1)
+        calls += "policyStart:$name"
+        failure?.let { throw it }
+    }
+
+    override suspend fun policyStop(name: String) {
+        delay(1)
+        calls += "policyStop:$name"
+        failure?.let { throw it }
+    }
+
+    override suspend fun reset(token: String?) {
+        delay(1)
+        calls += "reset:$token"
+        failure?.let { throw it }
+    }
+
+    override suspend fun skillAction(actionId: String, requestId: String) {
+        delay(1)
+        calls += "skill:$actionId:$requestId"
+        failure?.let { throw it }
+    }
+
     override suspend fun close() {
         delay(1)
         calls += "close"
@@ -114,12 +144,17 @@ private class FakeSession : RobotSessionApi {
     }
 }
 
+private class FakeUpdateSource(var info: UpdateInfo? = null) : UpdateSource {
+    override suspend fun latest(): UpdateInfo? = info
+}
+
 private class FakeGateway : RobotGateway {
     var saved: PairedRobot? = null
     var pairResult: PairedRobot = sampleRobot()
     var session: RobotSessionApi = FakeSession()
     var failure: Throwable? = null
     val connections = mutableListOf<Triple<String?, Int?, String?>>()
+    val transports = mutableListOf<TransportKind>()
     var clearCalls = 0
 
     override suspend fun pairedRobot(): PairedRobot? {
@@ -133,10 +168,16 @@ private class FakeGateway : RobotGateway {
         return pairResult
     }
 
-    override suspend fun connect(host: String?, port: Int?, serviceToken: String?): RobotSessionApi {
+    override suspend fun connect(
+        host: String?,
+        port: Int?,
+        serviceToken: String?,
+        transport: TransportKind,
+    ): RobotSessionApi {
         delay(1)
         failure?.let { throw it }
         connections += Triple(host, port, serviceToken)
+        transports += transport
         return session
     }
 
@@ -181,11 +222,17 @@ class MainViewModelTest {
         actions.onHostChange("192.168.1.5")
         actions.onPortChange("9100")
         actions.onServiceTokenChange("token")
+        actions.onTransportChange(TransportKind.PROTO)
+        actions.onPolicyNameChange("walk")
+        actions.onSkillActionIdChange("wave")
 
         assertEquals("roboparty://pair?data=x", viewModel.uiState.value.pairingUri)
         assertEquals("192.168.1.5", viewModel.uiState.value.host)
         assertEquals("9100", viewModel.uiState.value.port)
         assertEquals("token", viewModel.uiState.value.serviceToken)
+        assertEquals(TransportKind.PROTO, viewModel.uiState.value.transport)
+        assertEquals("walk", viewModel.uiState.value.policyName)
+        assertEquals("wave", viewModel.uiState.value.skillActionId)
 
         viewModel.onPairingUri("roboparty://pair?data=y")
         assertEquals("roboparty://pair?data=y", viewModel.uiState.value.pairingUri)
@@ -311,10 +358,12 @@ class MainViewModelTest {
 
         viewModel.actions().onHostChange("robot.local")
         viewModel.actions().onServiceTokenChange("   ")
+        viewModel.actions().onTransportChange(TransportKind.PROTO)
         viewModel.actions().onConnect()
         advanceUntilIdle()
 
         assertEquals(Triple("robot.local", 9000, null), gateway.connections.single())
+        assertEquals(TransportKind.PROTO, gateway.transports.single())
         assertEquals(AppScreen.CONTROL, viewModel.uiState.value.screen)
         assertFalse(viewModel.uiState.value.busy)
     }
@@ -513,12 +562,70 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `background release waits for the grace period`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+        session.calls.clear()
+
+        viewModel.onBackground()
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertFalse(session.calls.contains("release"))
+
+        // FakeSession.release() itself suspends for 1 ms before recording the call.
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(listOf("release"), session.calls)
+    }
+
+    @Test
+    fun `foreground cancels a pending background release`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+        session.calls.clear()
+
+        viewModel.onBackground()
+        advanceTimeBy(2_000)
+        viewModel.onForeground()
+        advanceUntilIdle()
+
+        assertFalse(session.calls.contains("release"))
+    }
+
+    @Test
+    fun `viewmodel cleared closes the session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val gateway = FakeGateway().apply { this.session = session }
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                MainViewModel(gateway) as T
+        }
+        val viewModel = ViewModelProvider(store, factory)[MainViewModel::class.java]
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        store.clear()
+        advanceUntilIdle()
+
+        assertTrue(session.calls.contains("close"))
+    }
+
+    @Test
     fun `telemetry snapshot exposes summary`() = runTest(dispatcher) {
         val viewModel = MainViewModel(FakeGateway())
         advanceUntilIdle()
 
-        assertEquals("暂无遥测", viewModel.telemetrySnapshot)
-        assertEquals("暂无遥测", TelemetryFormatting.summary(viewModel.uiState.value.telemetry))
+        assertEquals("none", viewModel.telemetrySnapshot)
+        assertEquals("none", TelemetryFormatting.summary(viewModel.uiState.value.telemetry))
     }
 
     @Test
@@ -614,5 +721,108 @@ class MainViewModelTest {
         assertTrue(throttle.shouldRender(1_000))
         assertFalse(throttle.shouldRender(1_050))
         assertTrue(throttle.shouldRender(1_100))
+    }
+
+    @Test
+    fun `proto actions require their text inputs`() = runTest(dispatcher) {
+        val viewModel = MainViewModel(FakeGateway())
+        advanceUntilIdle()
+        val actions = viewModel.actions()
+
+        actions.onPolicyStart()
+        assertEquals("请填写策略名称", viewModel.uiState.value.message)
+        actions.onPolicyStop()
+        assertEquals("请填写策略名称", viewModel.uiState.value.message)
+        actions.onReset()
+        assertEquals("请填写服务 Token（需要 admin 权限）", viewModel.uiState.value.message)
+        actions.onSkillAction()
+        assertEquals("请填写动作 ID", viewModel.uiState.value.message)
+    }
+
+    @Test
+    fun `proto commands delegate to the session`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onPolicyNameChange(" walk ")
+        viewModel.actions().onSkillActionIdChange(" wave ")
+        viewModel.actions().onServiceTokenChange("service-token")
+        viewModel.actions().onPolicyStart()
+        viewModel.actions().onPolicyStop()
+        viewModel.actions().onReset()
+        viewModel.actions().onSkillAction()
+        advanceUntilIdle()
+
+        assertTrue(session.calls.contains("policyStart:walk"))
+        assertTrue(session.calls.contains("policyStop:walk"))
+        assertTrue(session.calls.contains("reset:service-token"))
+        assertTrue(session.calls.any { it.startsWith("skill:wave:") })
+        assertTrue(!viewModel.uiState.value.skillSentRequestId.isNullOrBlank())
+    }
+
+    @Test
+    fun `skill action failure surfaces in the ui`() = runTest(dispatcher) {
+        val session = FakeSession().apply { failure = IllegalStateException("send failed") }
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onSkillActionIdChange("wave")
+        viewModel.actions().onSkillAction()
+        advanceUntilIdle()
+
+        assertEquals("send failed", viewModel.uiState.value.message)
+        assertNull(viewModel.uiState.value.skillSentRequestId)
+    }
+
+    @Test
+    fun `newer manifest exposes an update banner`() = runTest(dispatcher) {
+        val source = FakeUpdateSource(
+            UpdateInfo("9.9.9", BuildConfig.VERSION_CODE + 1L, "https://example.test/app.apk"),
+        )
+        val viewModel = MainViewModel(FakeGateway(), source)
+        advanceUntilIdle()
+
+        assertEquals(true, viewModel.uiState.value.updateAvailable)
+        assertEquals("9.9.9", viewModel.uiState.value.updateVersion)
+        assertEquals("https://example.test/app.apk", viewModel.uiState.value.updateUrl)
+    }
+
+    @Test
+    fun `missing or older manifests do not show a banner`() = runTest(dispatcher) {
+        val missing = MainViewModel(FakeGateway(), FakeUpdateSource(null))
+        advanceUntilIdle()
+        assertEquals(false, missing.uiState.value.updateAvailable)
+
+        val older = MainViewModel(
+            FakeGateway(),
+            FakeUpdateSource(UpdateInfo("0.4.0", 4, "https://example.test/old.apk")),
+        )
+        advanceUntilIdle()
+        assertEquals(false, older.uiState.value.updateAvailable)
+    }
+
+    @Test
+    fun `proto buttons toggle the input set`() = runTest(dispatcher) {
+        val session = FakeSession()
+        val viewModel = MainViewModel(FakeGateway().apply { this.session = session })
+        advanceUntilIdle()
+        viewModel.actions().onConnect()
+        advanceUntilIdle()
+
+        viewModel.actions().onProtoButton(ProtoButton.LS, true)
+        viewModel.actions().onProtoButton(ProtoButton.START, true)
+        assertEquals(
+            setOf(ProtoButton.LS, ProtoButton.START),
+            viewModel.uiState.value.input.protoButtons,
+        )
+        assertEquals(setOf(ProtoButton.LS, ProtoButton.START), session.inputs.last().protoButtons)
+
+        viewModel.actions().onProtoButton(ProtoButton.LS, false)
+        assertEquals(setOf(ProtoButton.START), viewModel.uiState.value.input.protoButtons)
     }
 }

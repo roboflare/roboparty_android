@@ -72,6 +72,7 @@ private class FakeTransport(
 ) : RobotTransport {
     override val incoming = Channel<ServerEvent>(Channel.UNLIMITED)
     val sent = mutableListOf<String>()
+    val sentBinary = mutableListOf<ByteArray>()
     val connectCalls = mutableListOf<String?>()
     var closeCount = 0
     var closeCode = 0
@@ -87,6 +88,10 @@ private class FakeTransport(
         if (failure != null && text.contains(failure)) {
             throw IOException("send failed")
         }
+    }
+
+    override suspend fun sendBinary(bytes: ByteArray) {
+        sentBinary += bytes
     }
 
     override suspend fun close(code: Int, reason: String) {
@@ -384,7 +389,13 @@ class RobotSessionTest {
         testScheduler.runCurrent()
         transport.emit(ServerEvent.LeaseEvent(LeaseState("denied")))
         testScheduler.runCurrent()
-        assertIs<IllegalArgumentException>(assertFailsWith<Throwable> { unexpectedJob.await() })
+        assertIs<ProtocolException>(assertFailsWith<Throwable> { unexpectedJob.await() })
+
+        val clearedJob = detached { session.acquire() }
+        testScheduler.runCurrent()
+        transport.emit(ServerEvent.LeaseEvent(LeaseState("cleared")))
+        testScheduler.runCurrent()
+        assertIs<ProtocolException>(assertFailsWith<Throwable> { clearedJob.await() })
 
         acquireLease(session, transport, testScheduler)
         acquireLease(session, transport, testScheduler, status = "heartbeat")

@@ -1,3 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RoboParty</string>
+    <string name="app_title">RoboParty · roboto origin</string>
+    <string name="action_pair">配对</string>
+
+    <string name="pair_title">连接 roboto origin</string>
+    <string name="pair_intro">仅支持 WiFi/WSS 控制。请在机器人上执行 rp-server-pair code，并将生成的 roboparty://pair URI 粘贴到下方。</string>
+    <string name="pairing_uri">配对 URI</string>
+    <string name="robot_host">机器人地址</string>
+    <string name="port">端口</string>
+    <string name="service_token">服务 Token（可选，仅开发调试）</string>
+    <string name="pair_busy">处理中...</string>
+    <string name="pair_save">配对并保存</string>
+    <string name="clear_credentials">清除凭据并重新配对</string>
+    <string name="connect_control">连接 Control</string>
+    <string name="paired_summary">已配对：%1$s · TLS pin %2$s...</string>
+    <string name="transport_label">传输协议</string>
+    <string name="transport_json">JSON (/ws-json)</string>
+    <string name="transport_proto">Protobuf (/ws)</string>
+
+    <string name="status">状态：%1$s</string>
+    <string name="protocol_version">协议版本：%1$s</string>
+    <string name="capabilities">能力：%1$s</string>
+    <string name="none_short">无</string>
+    <string name="unknown">未知</string>
+    <string name="lease">租约：%1$s%2$s</string>
+    <string name="lease_ttl"> · TTL %1$dms</string>
+    <string name="error">错误：%1$s</string>
+    <string name="connect">连接</string>
+    <string name="release_control">释放控制</string>
+    <string name="acquire_control">获取控制</string>
+    <string name="enable_sequence">使能 X-A-B</string>
+    <string name="clear_estop">清除急停</string>
+    <string name="estop">急停</string>
+    <string name="session_error_hint">会话已断开，请点击「连接」重新建立会话。</string>
+    <string name="stop_confirm_title">确认急停？</string>
+    <string name="stop_confirm_text">服务端只确认软件停止，不代表电机断电或物理急停。</string>
+    <string name="reset_confirm_title">确认重启机器人？</string>
+    <string name="reset_confirm_text">重启需要服务 Token 的 admin 权限，并会中断当前控制。</string>
+    <string name="confirm">确认</string>
+    <string name="cancel">取消</string>
+
+    <string name="policy_label">策略名称</string>
+    <string name="policy_start">启动策略</string>
+    <string name="policy_stop">停止策略</string>
+    <string name="reset">重启机器人</string>
+    <string name="skill_action_label">动作 ID</string>
+    <string name="skill_action_send">发送动作（仅记录）</string>
+    <string name="skill_sent">动作已发送：%1$s（不代表物理动作完成）</string>
+    <string name="require_policy_name">请填写策略名称</string>
+    <string name="require_skill_id">请填写动作 ID</string>
+    <string name="require_service_token">请填写服务 Token（需要 admin 权限）</string>
+
+    <string name="dpad_up">方向上</string>
+    <string name="dpad_down">方向下</string>
+    <string name="dpad_left">方向左</string>
+    <string name="dpad_right">方向右</string>
+    <string name="joystick">摇杆：拖动以移动</string>
+    <string name="game_button">按钮 %1$s</string>
+    <string name="extra_buttons">扩展按钮（仅 Protobuf）</string>
+    <string name="proto_button">Protobuf 按钮 %1$s</string>
+
+    <string name="direction_title">方向指令（保持，直到改变或点停）</string>
+    <string name="direction_forward">前进</string>
+    <string name="direction_left">左</string>
+    <string name="direction_stop">停</string>
+    <string name="direction_right">右</string>
+    <string name="direction_back">后退</string>
+    <string name="buttons_title">按钮</string>
+    <string name="trigger_lt">LT / yaw: %1$s</string>
+    <string name="trigger_rt">RT / yaw: %1$s</string>
+
+    <string name="telemetry_title">遥测</string>
+    <string name="telemetry_summary">摘要：%1$s</string>
+    <string name="telemetry_none">暂无遥测</string>
+    <string name="telemetry_voltage">电压：%1$s</string>
+    <string name="telemetry_quat">IMU quat：%1$s</string>
+    <string name="telemetry_export">导出遥测（%1$d 帧）</string>
+    <string name="export_subject">roboparty telemetry</string>
+    <string name="export_chooser">导出遥测</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="update_open">打开 Release 页面</string>
 </resources>

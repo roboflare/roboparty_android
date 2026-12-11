@@ -19,8 +19,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.github.roboflare.roboparty.android.R
 import io.github.roboflare.roboparty.android.ui.theme.FlareOrange
+
+private fun Modifier.description(text: String): Modifier = semantics { contentDescription = text }
 
 @Composable
 fun Joystick(
@@ -35,7 +41,8 @@ fun Joystick(
         modifier = modifier
             .size(200.dp)
             .clip(CircleShape)
-            .background(trackColor),
+            .background(trackColor)
+            .description(stringResource(R.string.joystick)),
         contentAlignment = Alignment.Center,
     ) {
         val radius = with(LocalDensity.current) {

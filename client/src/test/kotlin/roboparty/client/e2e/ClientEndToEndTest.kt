@@ -17,7 +17,9 @@ import roboparty.protocol.ControlInput
 import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.LeaseBusyException
+import roboparty.protocol.ProtoButton
 import roboparty.protocol.StoppedException
+import roboparty.protocol.TransportKind
 import java.security.KeyPairGenerator
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -67,6 +69,7 @@ class ClientEndToEndTest {
                     assertEquals(SessionPhase.IDLE, session.state.value.phase)
                     assertEquals(2, session.state.value.protocolVersion)
                     assertTrue(session.state.value.features.contains("stop-receipt-v2"))
+                    assertTrue(session.state.value.features.contains("policy-ready-v2"))
                     assertEquals("e2e-session-token", session.sessionToken)
 
                     awaitTrue { session.telemetry.value.battery != null }
@@ -354,6 +357,58 @@ class ClientEndToEndTest {
 
                     awaitTrue { robot.frames("heartbeat").size >= 2 }
                     awaitTrue { robot.frames("control").size >= 3 }
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `drives proto ws policy reset skill and extra buttons`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val config = RobotConnectionConfig(
+                    host = "localhost",
+                    port = robot.port,
+                    transport = TransportKind.PROTO,
+                )
+                val session = RobotSession(config, robot.pinHex, appKey)
+                try {
+                    session.connect("e2e-service-token")
+                    assertEquals(SessionPhase.IDLE, session.state.value.phase)
+                    assertTrue(session.state.value.features.contains("policy-ready-v2"))
+                    val request = robot.wsRequests.last()
+                    assertEquals("Bearer e2e-service-token", request.getHeader("Authorization"))
+                    assertEquals(
+                        RobotConnectionConfig.PROTO_SUBPROTOCOL,
+                        request.getHeader("Sec-WebSocket-Protocol"),
+                    )
+
+                    session.acquire()
+                    session.policyStart("walk")
+                    awaitTrue { robot.receivedBinary.any { it.policy_command?.name == "walk" } }
+                    session.policyStop("walk")
+                    awaitTrue { robot.receivedBinary.count { it.policy_command != null } == 2 }
+
+                    session.reset("service-token")
+                    awaitTrue { robot.receivedBinary.any { it.reset?.token == "service-token" } }
+
+                    session.skillAction("wave", "req-e2e")
+                    awaitTrue { robot.receivedBinary.any { it.skill_action?.action_id == "wave" } }
+
+                    session.updateInput(
+                        ControlInput(
+                            buttons = setOf(GameButton.B),
+                            protoButtons = setOf(ProtoButton.LS),
+                        ),
+                    )
+                    awaitTrue {
+                        robot.receivedBinary.any { envelope ->
+                            envelope.control?.buttons?.any { it.id == 12 && it.state.name == "BUTTON_STATE_DOWN" } == true
+                        }
+                    }
                 } finally {
                     session.close()
                 }

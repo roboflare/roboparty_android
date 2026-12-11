@@ -20,9 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.roboflare.roboparty.android.R
 import io.github.roboflare.roboparty.android.UiActions
 import io.github.roboflare.roboparty.android.UiState
+import roboparty.protocol.TransportKind
 
 @Composable
 fun PairScreen(state: UiState, actions: UiActions) {
@@ -32,12 +35,9 @@ fun PairScreen(state: UiState, actions: UiActions) {
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
     ) {
-        Text("连接 roboto origin", style = MaterialTheme.typography.headlineMedium)
+        Text(stringResource(R.string.pair_title), style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
-        Text(
-            "仅支持 WiFi/WSS 控制。请在机器人上执行 rp-server-pair code，并将生成的 roboparty://pair URI 粘贴到下方。",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Text(stringResource(R.string.pair_intro), style = MaterialTheme.typography.bodyMedium)
 
         state.message?.let { message ->
             Spacer(Modifier.height(12.dp))
@@ -50,7 +50,7 @@ fun PairScreen(state: UiState, actions: UiActions) {
         OutlinedTextField(
             value = state.pairingUri,
             onValueChange = actions.onPairingUriChange,
-            label = { Text("配对 URI") },
+            label = { Text(stringResource(R.string.pairing_uri)) },
             minLines = 3,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -60,16 +60,30 @@ fun PairScreen(state: UiState, actions: UiActions) {
             OutlinedTextField(
                 value = state.host,
                 onValueChange = actions.onHostChange,
-                label = { Text("机器人地址") },
+                label = { Text(stringResource(R.string.robot_host)) },
                 modifier = Modifier.weight(2f),
             )
             Spacer(Modifier.padding(4.dp))
             OutlinedTextField(
                 value = state.port,
                 onValueChange = actions.onPortChange,
-                label = { Text("端口") },
+                label = { Text(stringResource(R.string.port)) },
                 modifier = Modifier.weight(1f),
             )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.transport_label), style = MaterialTheme.typography.labelLarge)
+        Row {
+            OutlinedButton(
+                onClick = { actions.onTransportChange(TransportKind.JSON) },
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.transport_json)) }
+            Spacer(Modifier.padding(4.dp))
+            OutlinedButton(
+                onClick = { actions.onTransportChange(TransportKind.PROTO) },
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.transport_proto)) }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -80,7 +94,7 @@ fun PairScreen(state: UiState, actions: UiActions) {
         }
         OutlinedSecureTextField(
             state = tokenState,
-            label = { Text("服务 Token（可选，仅开发调试）") },
+            label = { Text(stringResource(R.string.service_token)) },
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -90,7 +104,7 @@ fun PairScreen(state: UiState, actions: UiActions) {
             enabled = !state.busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (state.busy) "处理中..." else "配对并保存")
+            Text(stringResource(if (state.busy) R.string.pair_busy else R.string.pair_save))
         }
 
         Spacer(Modifier.height(12.dp))
@@ -99,7 +113,7 @@ fun PairScreen(state: UiState, actions: UiActions) {
             enabled = !state.busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("清除凭据并重新配对")
+            Text(stringResource(R.string.clear_credentials))
         }
 
         if (state.paired != null) {
@@ -109,11 +123,15 @@ fun PairScreen(state: UiState, actions: UiActions) {
                 enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("连接 Control")
+                Text(stringResource(R.string.connect_control))
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "已配对：${state.paired.serial ?: state.paired.host} · TLS pin ${state.paired.tlsSpkiSha256.take(12)}...",
+                stringResource(
+                    R.string.paired_summary,
+                    state.paired.serial ?: state.paired.host,
+                    state.paired.tlsSpkiSha256.take(12),
+                ),
                 style = MaterialTheme.typography.bodySmall,
             )
         }

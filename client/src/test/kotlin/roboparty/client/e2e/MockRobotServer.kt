@@ -3,6 +3,7 @@ package roboparty.client.e2e
 import kotlinx.coroutines.delay
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonObject
+import okio.ByteString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.buildJsonArray
@@ -23,7 +24,12 @@ import okhttp3.tls.HeldCertificate
 import roboparty.client.AppKeyProvider
 import roboparty.protocol.PairingPayload
 import roboparty.protocol.ProtocolJson
-import roboparty.protocol.canonicalPairingJson
+import roboparty.v1.ConnResponse
+import roboparty.v1.Envelope
+import roboparty.v1.PolicyCommand
+import roboparty.v1.PolicyResponse
+import roboparty.v1.ResetResponse
+import roboparty.v1.ResponseStatus
 import java.io.Closeable
 import java.io.IOException
 import java.math.BigDecimal
@@ -52,6 +58,7 @@ class MockRobotServer(
     val pinHex: String
     val devicePinHex: String
     val received = CopyOnWriteArrayList<JsonObject>()
+    val receivedBinary = CopyOnWriteArrayList<Envelope>()
     val wsRequests = CopyOnWriteArrayList<RecordedRequest>()
     val registerBodies = CopyOnWriteArrayList<String>()
     private val sockets = CopyOnWriteArrayList<WebSocket>()
@@ -152,9 +159,45 @@ class MockRobotServer(
         return "roboparty://pair?data=$encoded"
     }
 
-    /** The canonical bytes the robot signs for [payload], i.e. what verification must consume. */
-    fun signedJsonFor(payload: PairingPayload): String =
-        canonicalPairingJson(pairingPayloadJson(payload))
+    /**
+     * Independent reproduction of rp_server's `json.dumps(subset, sort_keys=True,
+     * separators=(",", ":"))`. It intentionally does not call the production helper so
+     * the e2e test can catch a regression in that encoder.
+     */
+    fun signedJsonFor(payload: PairingPayload): String = buildList {
+        add("code" to pythonString(payload.code))
+        add("deviceSpkiSha256" to (payload.deviceSpkiSha256?.let(::pythonString) ?: NULL))
+        add("expiresAt" to BigDecimal(payload.expiresAt.toString()).toPlainString())
+        add("machineId" to (payload.machineId?.let(::pythonString) ?: NULL))
+        add("serial" to (payload.serial?.let(::pythonString) ?: NULL))
+        add("softwareSn" to (payload.softwareSn?.let(::pythonString) ?: NULL))
+        add("tlsEnabled" to payload.tlsEnabled.toString())
+        add("tlsSpkiSha256" to (payload.tlsSpkiSha256?.let(::pythonString) ?: NULL))
+        add("version" to payload.version.toString())
+    }.sortedBy { it.first }.joinToString(",", "{", "}") { (key, value) ->
+        "\"$key\":$value"
+    }
+
+    private fun pythonString(value: String): String = buildString(value.length + 2) {
+        append('"')
+        value.forEach { character ->
+            when (character) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (character < ' ' || character > '\u007e') {
+                    append("\\u" + character.code.toString(16).padStart(4, '0'))
+                } else {
+                    append(character)
+                }
+            }
+        }
+        append('"')
+    }
 
     /** Mirrors rp_server's `json.dumps` output: float `expiresAt` written in plain decimal. */
     @OptIn(ExperimentalSerializationApi::class)
@@ -237,6 +280,16 @@ class MockRobotServer(
                 MockResponse().withWebSocketUpgrade(RobotSocket(request.getHeader("Authorization")))
             }
 
+            WS_PROTO_PATH -> {
+                wsRequests += request
+                val subprotocol = request.getHeader("Sec-WebSocket-Protocol")
+                val response = MockResponse().withWebSocketUpgrade(
+                    RobotSocket(request.getHeader("Authorization"), proto = true),
+                )
+                if (subprotocol != null) response.addHeader("Sec-WebSocket-Protocol", subprotocol)
+                response
+            }
+
             "/identity" -> jsonResponse(identityBody ?: identityJson(), identityStatus)
 
             "/pair/register" -> {
@@ -258,7 +311,7 @@ class MockRobotServer(
         put("tlsSpkiSha256", pinHex)
         put("devicePublicKey", devicePublicKeyBase64)
         put("protocolVersion", 2)
-        put("features", jsonArrayOf("telemetry", "stop-receipt-v2"))
+        put("features", jsonArrayOf(*FEATURES))
     }.toString()
 
     private fun jsonResponse(body: String, status: Int = 200): MockResponse = MockResponse()
@@ -268,10 +321,29 @@ class MockRobotServer(
 
     private inner class RobotSocket(
         private val authorization: String?,
+        private val proto: Boolean = false,
     ) : WebSocketListener() {
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             sockets += webSocket
+            if (proto) {
+                if (authorization == null) {
+                    webSocket.close(1008, "Bearer token required")
+                    return
+                }
+                sendEnvelope(
+                    webSocket,
+                    Envelope(
+                        conn = ConnResponse(
+                            connected = true,
+                            hardware_ok = true,
+                            protocol_version = 2,
+                            features = FEATURES.toList(),
+                        ),
+                    ),
+                )
+                return
+            }
             if (authorization != null) {
                 val expected = expectedBearerToken
                 if (expected != null && authorization != "Bearer $expected") {
@@ -312,11 +384,50 @@ class MockRobotServer(
                     }
                 }
                 "lease.release" -> webSocket.send(leaseResponse("released"))
-                "heartbeat" -> webSocket.send(leaseResponse("heartbeat"))
+                "heartbeat" -> webSocket.send(heartbeatFrame())
                 "stop" -> webSocket.send(stopAck(frame["request_id"]?.jsonPrimitive?.contentOrNull))
                 else -> Unit
             }
         }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            val envelope = runCatching { Envelope.ADAPTER.decode(bytes) }.getOrNull() ?: return
+            receivedBinary += envelope
+            envelope.policy_command?.let { command ->
+                val state = if (command.action == PolicyCommand.Action.ACTION_START) {
+                    PolicyResponse.State.STATE_RUNNING
+                } else {
+                    PolicyResponse.State.STATE_STOPPED
+                }
+                sendEnvelope(
+                    webSocket,
+                    Envelope(
+                        policy_response = PolicyResponse(
+                            name = command.name,
+                            state = state,
+                            pid = 42,
+                            exit_code = 0,
+                            message = "ok",
+                            ready = true,
+                            updated_at_ms = System.currentTimeMillis(),
+                        ),
+                    ),
+                )
+            }
+            envelope.reset?.let { command ->
+                val status = if (command.token.isBlank()) {
+                    ResponseStatus.RESPONSE_STATUS_FAIL
+                } else {
+                    ResponseStatus.RESPONSE_STATUS_OK
+                }
+                sendEnvelope(webSocket, Envelope(reset_response = ResetResponse(status = status)))
+            }
+            // skill_action is logged by rp_server and deliberately has no response frame.
+        }
+    }
+
+    private fun sendEnvelope(webSocket: WebSocket, envelope: Envelope) {
+        webSocket.send(ByteString.of(*Envelope.ADAPTER.encode(envelope)))
     }
 
     private fun challenge(): String = buildJsonObject {
@@ -332,7 +443,7 @@ class MockRobotServer(
             put("token", SESSION_TOKEN)
             put("expires_at", 3_600)
             authProtocolVersion?.let { put("protocol_version", it) }
-            put("features", jsonArrayOf("telemetry", "stop-receipt-v2"))
+            put("features", jsonArrayOf(*FEATURES))
         } else if (reason != null) {
             put("reason", reason)
         }
@@ -343,6 +454,11 @@ class MockRobotServer(
         put("status", status)
         if (ttlMs != null) put("ttl_ms", ttlMs)
         inputTimeoutMs?.let { put("input_timeout_ms", it) }
+    }.toString()
+
+    private fun heartbeatFrame(): String = buildJsonObject {
+        put("type", "heartbeat")
+        put("timestamp", System.currentTimeMillis() / 1000)
     }.toString()
 
     private fun errorFrame(code: String, message: String): String = buildJsonObject {
@@ -400,8 +516,16 @@ class MockRobotServer(
 
     private companion object {
         const val WS_PATH = "/ws-json"
+        const val WS_PROTO_PATH = "/ws"
         const val CHALLENGE_CODE = "challenge-e2e"
         const val SESSION_TOKEN = "e2e-session-token"
+        const val NULL = "null"
+        val FEATURES = arrayOf(
+            "pair-pin-v2",
+            "policy-ready-v2",
+            "stop-receipt-v2",
+            "control-lock-v2",
+        )
         const val DEFAULT_REGISTER_JSON = """{"ok":true,"appKeyId":"app-key-e2e","replaced":["stale-key"]}"""
     }
 }

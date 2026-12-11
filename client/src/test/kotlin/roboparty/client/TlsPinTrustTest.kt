@@ -39,6 +39,38 @@ class TlsPinTrustTest {
     }
 
     @Test
+    fun `rejects an expired certificate even when the pin matches`() {
+        val now = System.currentTimeMillis()
+        val expired = HeldCertificate.Builder()
+            .commonName("expired-test")
+            .validityInterval(now - 48 * 60 * 60 * 1000, now - 24 * 60 * 60 * 1000)
+            .build()
+            .certificate
+
+        val error = assertFailsWith<CertificateException> {
+            PinnedTrustManager(pinOf(expired)).checkServerTrusted(arrayOf(expired), "ECDHE_RSA")
+        }
+
+        assertTrue(error.message.orEmpty().contains("not currently valid"))
+    }
+
+    @Test
+    fun `rejects a certificate that is not yet valid even when the pin matches`() {
+        val now = System.currentTimeMillis()
+        val future = HeldCertificate.Builder()
+            .commonName("future-test")
+            .validityInterval(now + 24 * 60 * 60 * 1000, now + 48 * 60 * 60 * 1000)
+            .build()
+            .certificate
+
+        val error = assertFailsWith<CertificateException> {
+            PinnedTrustManager(pinOf(future)).checkServerTrusted(arrayOf(future), "ECDHE_RSA")
+        }
+
+        assertTrue(error.message.orEmpty().contains("not currently valid"))
+    }
+
+    @Test
     fun `rejects an empty chain`() {
         val manager = PinnedTrustManager(pinOf(certificate))
 

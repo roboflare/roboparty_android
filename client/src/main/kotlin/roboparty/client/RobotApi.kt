@@ -5,6 +5,7 @@ import roboparty.protocol.ControlInput
 import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.StopAck
+import roboparty.protocol.TransportKind
 
 /** Control-facing surface of a live robot session. */
 interface RobotSessionApi {
@@ -32,6 +33,19 @@ interface RobotSessionApi {
 
     suspend fun clearStop()
 
+    /** PROTO-only commands; JSON sessions reject them with a clear error. */
+    suspend fun policyStart(name: String): Unit =
+        throw UnsupportedOperationException("policy start requires the protobuf transport")
+
+    suspend fun policyStop(name: String): Unit =
+        throw UnsupportedOperationException("policy stop requires the protobuf transport")
+
+    suspend fun reset(token: String?): Unit =
+        throw UnsupportedOperationException("reset requires the protobuf transport")
+
+    suspend fun skillAction(actionId: String, requestId: String): Unit =
+        throw UnsupportedOperationException("skill_action requires the protobuf transport")
+
     suspend fun close()
 
     fun updateInput(input: ControlInput)
@@ -50,6 +64,7 @@ interface RobotGateway {
         host: String? = null,
         port: Int? = null,
         serviceToken: String? = null,
+        transport: TransportKind = TransportKind.JSON,
     ): RobotSessionApi
 
     /** Clears the cached session token and the saved pairing. */

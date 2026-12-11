@@ -36,10 +36,17 @@ class MainActivity : ComponentActivity() {
     private fun shareTelemetry(payload: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "roboparty telemetry")
+            putExtra(Intent.EXTRA_SUBJECT, getString(R.string.export_subject))
             putExtra(Intent.EXTRA_TEXT, payload)
         }
-        startActivity(Intent.createChooser(intent, "导出遥测"))
+        startActivity(Intent.createChooser(intent, getString(R.string.export_chooser)))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Cancels a pending background release: returning from the share sheet or a
+        // configuration change must not hand control back.
+        viewModel.onForeground()
     }
 
     override fun onStop() {
@@ -48,7 +55,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        viewModel.close()
+        // A configuration change reuses the same ViewModel; closing here would kill the
+        // socket and its collectors while the new Activity still shows LEASED.
+        if (!isChangingConfigurations) {
+            viewModel.close()
+        }
         super.onDestroy()
     }
 }

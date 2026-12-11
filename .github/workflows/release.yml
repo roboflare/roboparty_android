@@ -33,10 +33,29 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Same script CI runs: compares the tag with app/build.gradle.kts and
+      # Same script CI runs: compares the tag with every version source and
       # exports VERSION_NAME/VERSION_CODE for every later step.
       - name: Check version
         run: bash scripts/bump_version.sh --check --github-env
+
+      - name: Require signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is required for release signing"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -57,26 +76,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build release APK
-        run: ./gradlew --console=plain :app:assembleRelease
-
-      - name: Build client AAR
-        run: ./gradlew --console=plain :roboparty-client:assembleRelease
-
-      - name: Resolve signing inputs
-        id: signing
-        env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Build release APK and Maven repository
         run: |
-          if [ -n "$KEYSTORE" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the published APK will be unsigned."
-          fi
+          ./gradlew --console=plain \
+            :app:assembleRelease \
+            :protocol:publishReleasePublicationToBuildRepoRepository \
+            :roboparty-client:publishReleasePublicationToBuildRepoRepository
 
       - name: Sign release APK
-        if: steps.signing.outputs.enabled == 'true'
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -101,25 +108,31 @@ jobs:
           rm -f "$KEYSTORE"
           echo "APK=$APK" >> "$GITHUB_ENV"
 
-      - name: Package unsigned APK
-        if: steps.signing.outputs.enabled != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          UNSIGNED=$(find app/build/outputs/apk/release -name '*.apk' | head -n1)
-          APK="roboparty-android-${VERSION_NAME}-unsigned.apk"
-          cp "$UNSIGNED" "$APK"
-          echo "APK=$APK" >> "$GITHUB_ENV"
-
-      - name: Package AAR and checksums
+      - name: Package Maven artifacts and checksums
         shell: bash
         run: |
           set -euo pipefail
           AAR="roboparty-client-${VERSION_NAME}.aar"
+          CLIENT_POM="roboparty-client-${VERSION_NAME}.pom"
+          PROTOCOL_JAR="roboparty-protocol-${VERSION_NAME}.jar"
+          PROTOCOL_POM="roboparty-protocol-${VERSION_NAME}.pom"
+          CONSUMER_RULES="roboparty-client-${VERSION_NAME}-consumer-rules.pro"
+          REPO="build/repo/io/github/roboflare"
           cp "$(find client/build/outputs/aar -name 'roboparty-client-release.aar' | head -n1)" "$AAR"
-          sha256sum "$APK" "$AAR" > SHA256SUMS.txt
+          cp "${REPO}/roboparty-client/${VERSION_NAME}/${CLIENT_POM}" "$CLIENT_POM"
+          cp "${REPO}/roboparty-protocol/${VERSION_NAME}/${PROTOCOL_JAR}" "$PROTOCOL_JAR"
+          cp "${REPO}/roboparty-protocol/${VERSION_NAME}/${PROTOCOL_POM}" "$PROTOCOL_POM"
+          cp client/consumer-rules.pro "$CONSUMER_RULES"
+          sha256sum "$APK" "$AAR" "$CLIENT_POM" "$PROTOCOL_JAR" "$PROTOCOL_POM" \
+            "$CONSUMER_RULES" > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          echo "AAR=$AAR" >> "$GITHUB_ENV"
+          {
+            echo "AAR=$AAR"
+            echo "CLIENT_POM=$CLIENT_POM"
+            echo "PROTOCOL_JAR=$PROTOCOL_JAR"
+            echo "PROTOCOL_POM=$PROTOCOL_POM"
+            echo "CONSUMER_RULES=$CONSUMER_RULES"
+          } >> "$GITHUB_ENV"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -128,6 +141,10 @@ jobs:
           path: |
             ${{ env.APK }}
             ${{ env.AAR }}
+            ${{ env.CLIENT_POM }}
+            ${{ env.PROTOCOL_JAR }}
+            ${{ env.PROTOCOL_POM }}
+            ${{ env.CONSUMER_RULES }}
             SHA256SUMS.txt
           if-no-files-found: error
 
@@ -138,8 +155,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -lh "$APK" "$AAR" SHA256SUMS.txt
-          gh release upload "$GITHUB_REF_NAME" "$APK" "$AAR" SHA256SUMS.txt --clobber \
+          ls -lh "$APK" "$AAR" "$CLIENT_POM" "$PROTOCOL_JAR" "$PROTOCOL_POM" \
+            "$CONSUMER_RULES" SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" \
+            "$APK" "$AAR" "$CLIENT_POM" "$PROTOCOL_JAR" "$PROTOCOL_POM" \
+            "$CONSUMER_RULES" SHA256SUMS.txt --clobber \
             --repo "$GITHUB_REPOSITORY"
 
       - name: Append release notes

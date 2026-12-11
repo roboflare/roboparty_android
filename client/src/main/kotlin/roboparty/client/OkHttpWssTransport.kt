@@ -8,8 +8,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import roboparty.protocol.ProtoServerEvents
 import roboparty.protocol.ServerEvent
 import roboparty.protocol.ServerEvents
+import roboparty.protocol.TransportKind
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -29,23 +32,45 @@ class OkHttpWssTransport(
         val httpClient = TlsPinTrust.buildClient(config.host, tlsPin)
         client = httpClient
 
+        val isProto = config.transport == TransportKind.PROTO
         val request = Request.Builder()
-            .url(config.wsUrl)
+            .url(if (isProto) config.wsProtoUrl else config.wsUrl)
             .apply {
                 if (!bearerToken.isNullOrBlank()) {
                     header("Authorization", "Bearer $bearerToken")
+                }
+                if (isProto) {
+                    header("Sec-WebSocket-Protocol", RobotConnectionConfig.PROTO_SUBPROTOCOL)
                 }
             }
             .build()
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                if (isProto && !RobotConnectionConfig.PROTO_SUBPROTOCOL.equals(
+                        response.header("Sec-WebSocket-Protocol"),
+                        ignoreCase = true,
+                    )
+                ) {
+                    val error = IOException("server did not negotiate ${RobotConnectionConfig.PROTO_SUBPROTOCOL}")
+                    opened.completeExceptionally(error)
+                    incoming.close(error)
+                    return
+                }
                 opened.complete(Unit)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching { ServerEvents.parse(text) }
                     .onSuccess { incoming.trySend(it) }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                runCatching { ProtoServerEvents.parse(bytes.toByteArray()) }
+                    .onSuccess { incoming.trySend(it) }
+                    .onFailure { error ->
+                        incoming.close(IOException("Invalid protobuf frame: ${error.message}", error))
+                    }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
@@ -66,6 +91,11 @@ class OkHttpWssTransport(
     override suspend fun send(text: String) {
         val socket = webSocket ?: throw IOException("WebSocket is not connected")
         if (!socket.send(text)) throw IOException("WebSocket send failed")
+    }
+
+    override suspend fun sendBinary(bytes: ByteArray) {
+        val socket = webSocket ?: throw IOException("WebSocket is not connected")
+        if (!socket.send(ByteString.of(*bytes))) throw IOException("WebSocket send failed")
     }
 
     override suspend fun close(code: Int, reason: String) {

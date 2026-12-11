@@ -406,14 +406,14 @@ class ProtocolTest {
     fun `pairing canonical json escapes strings like python`() {
         val payload = buildJsonObject {
             put("version", 1)
-            put("code", "a\"b\\c\nd\re\tf\bg\u000Ch\u0001i\u00e9")
+            put("code", "a\"b\\c\nd\re\tf\bg\u000Ch\u0001i\u00e9\u007f")
             put("expiresAt", 99)
             put("serial", JsonNull)
             put("machineId", JsonArray(listOf(JsonPrimitive(1))))
         }
 
         assertEquals(
-            """{"code":"a\"b\\c\nd\re\tf\bg\fh\u0001i\u00e9","deviceSpkiSha256":null,"expiresAt":99,"machineId":null,"serial":null,"softwareSn":null,"tlsEnabled":null,"tlsSpkiSha256":null,"version":1}""",
+            """{"code":"a\"b\\c\nd\re\tf\bg\fh\u0001i\u00e9\u007f","deviceSpkiSha256":null,"expiresAt":99,"machineId":null,"serial":null,"softwareSn":null,"tlsEnabled":null,"tlsSpkiSha256":null,"version":1}""",
             canonicalPairingJson(payload),
         )
     }

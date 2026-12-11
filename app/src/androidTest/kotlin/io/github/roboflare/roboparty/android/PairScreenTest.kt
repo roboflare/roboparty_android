@@ -12,6 +12,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import roboparty.client.PairedRobot
+import roboparty.protocol.TransportKind
 
 /** Compose smoke test for the pairing screen and the "clear credentials" affordance. */
 @RunWith(AndroidJUnit4::class)
@@ -34,6 +35,24 @@ class PairScreenTest {
         compose.onNodeWithText("清除凭据并重新配对").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(1, cleared)
+    }
+
+    @Test
+    fun exposesTransportSelection() {
+        var selected: TransportKind? = null
+        compose.setContent {
+            RoboPartyTheme {
+                PairScreen(
+                    state = UiState(),
+                    actions = noopActions(onTransportChange = { selected = it }),
+                )
+            }
+        }
+
+        compose.onNodeWithText("传输协议").assertExists()
+        compose.onNodeWithText("Protobuf (/ws)").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(TransportKind.PROTO, selected)
     }
 
     @Test
@@ -61,11 +80,17 @@ class PairScreenTest {
         replaced = emptyList(),
     )
 
-    private fun noopActions(onClearCredentials: () -> Unit = {}): UiActions = UiActions(
+    private fun noopActions(
+        onClearCredentials: () -> Unit = {},
+        onTransportChange: (TransportKind) -> Unit = {},
+    ): UiActions = UiActions(
         onPairingUriChange = {},
         onHostChange = {},
         onPortChange = {},
         onServiceTokenChange = {},
+        onTransportChange = onTransportChange,
+        onPolicyNameChange = {},
+        onSkillActionIdChange = {},
         onPair = {},
         onConnect = {},
         onAcquire = {},
@@ -76,6 +101,11 @@ class PairScreenTest {
         onJoystick = { _, _ -> },
         onTrigger = { _, _ -> },
         onButton = { _, _ -> },
+        onProtoButton = { _, _ -> },
+        onPolicyStart = {},
+        onPolicyStop = {},
+        onReset = {},
+        onSkillAction = {},
         onDirection = {},
         onShowPair = {},
         onClearCredentials = onClearCredentials,

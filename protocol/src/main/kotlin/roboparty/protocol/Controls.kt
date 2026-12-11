@@ -28,6 +28,11 @@ enum class Direction {
     FORWARD, BACK, LEFT, RIGHT, STOP
 }
 
+/** Buttons that only exist on the protobuf transport; JSON silently drops them. */
+enum class ProtoButton {
+    LS, RS, START, SELECT, MODE,
+}
+
 data class ControlInput(
     val leftStickX: Float = 0f,
     val leftStickY: Float = 0f,
@@ -36,6 +41,7 @@ data class ControlInput(
     val leftTrigger: Float = 0f,
     val rightTrigger: Float = 0f,
     val buttons: Set<GameButton> = emptySet(),
+    val protoButtons: Set<ProtoButton> = emptySet(),
 )
 
 object Controls {

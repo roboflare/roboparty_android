@@ -78,20 +78,20 @@ class RobotClientTest {
     }
 
     @Test
-    fun `pair falls back to the legacy spki field and the local app key id`() = runBlocking {
+    fun `pair rejects a device pin in the legacy spki field`() = runBlocking {
         val appKey = newAppKey()
         val robot = newServer(appKey)
         robot.identityBody = """
             {"serial":"SN-E2E-001","spkiSha256":"${robot.pinHex}",
              "devicePublicKey":"${robot.devicePublicKeyBase64}"}
         """.trimIndent()
-        robot.registerBody = """{"ok":true}"""
         val client = newClient(appKey)
 
-        val paired = client.pair(robot.pairingUri(robot.signedPairingPayload()), "localhost", robot.port)
+        val error = assertFailsWith<ProtocolException> {
+            client.pair(robot.pairingUri(robot.signedPairingPayload()), "localhost", robot.port)
+        }
 
-        assertEquals(appKey.appKeyId, paired.appKeyId)
-        assertTrue(paired.replaced.isEmpty())
+        assertTrue(error.message.orEmpty().contains("no tlsSpkiSha256"))
     }
 
     @Test

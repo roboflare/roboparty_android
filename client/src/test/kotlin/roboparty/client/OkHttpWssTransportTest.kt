@@ -1,7 +1,6 @@
 package roboparty.client
 
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Response
@@ -130,12 +129,15 @@ class OkHttpWssTransportTest {
     @Test
     fun `close terminates the socket and is idempotent`() = runBlocking {
         val (server, pin) = newServer()
+        // The client listener's onClosed runs on the OkHttp reader thread. Wait for the
+        // peer's onClosed (which is dispatched after it receives our close reply) instead
+        // of sleeping: a fixed delay makes JaCoCo sampling non-deterministic.
         val peerClosed = CompletableDeferred<Unit>()
         server.enqueue(
             MockResponse().withWebSocketUpgrade(
                 object : WebSocketListener() {
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        peerClosed.complete(Unit)
+                        webSocket.close(code, reason)
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -150,8 +152,6 @@ class OkHttpWssTransportTest {
         transport.close(1000, "done")
 
         withTimeout(5_000) { peerClosed.await() }
-        // onClosed runs on the OkHttp reader thread; the channel it closes is already shut.
-        delay(200)
         assertTrue(transport.incoming.isClosedForReceive)
 
         transport.close(1000, "again")

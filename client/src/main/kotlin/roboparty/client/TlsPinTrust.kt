@@ -45,6 +45,11 @@ internal class PinnedTrustManager(
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
         val leaf = chain?.firstOrNull() ?: throw CertificateException("empty certificate chain")
+        try {
+            leaf.checkValidity()
+        } catch (error: CertificateException) {
+            throw CertificateException("TLS certificate is not currently valid: ${error.message}", error)
+        }
         val observed = MessageDigest.getInstance("SHA-256")
             .digest(leaf.publicKey.encoded)
             .joinToString("") { "%02x".format(it) }

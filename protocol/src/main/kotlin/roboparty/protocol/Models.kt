@@ -85,6 +85,25 @@ data class UnknownEvent(
     val raw: JsonObject,
 )
 
+data class ConnInfo(
+    val connected: Boolean,
+    val hardwareOk: Boolean,
+    val protocolVersion: Int,
+    val features: List<String>,
+)
+
+data class PolicyStatus(
+    val name: String,
+    val state: String,
+    val pid: Int,
+    val exitCode: Int,
+    val message: String,
+    val ready: Boolean,
+    val updatedAtMs: Long,
+)
+
+data class ResetStatus(val ok: Boolean)
+
 sealed interface ServerEvent {
     data class AuthResultEvent(val value: AuthResult) : ServerEvent
     data class ChallengeEvent(val value: Challenge) : ServerEvent
@@ -92,6 +111,9 @@ sealed interface ServerEvent {
     data class LeaseEvent(val value: LeaseState) : ServerEvent
     data class StopEvent(val value: StopAck) : ServerEvent
     data class ErrorServerEvent(val value: ErrorEvent) : ServerEvent
+    data class ConnEvent(val value: ConnInfo) : ServerEvent
+    data class PolicyEvent(val value: PolicyStatus) : ServerEvent
+    data class ResetEvent(val value: ResetStatus) : ServerEvent
     data class TelemetryServerEvent(val value: TelemetryEvent) : ServerEvent
     data class UnknownServerEvent(val value: UnknownEvent) : ServerEvent
 }
@@ -206,7 +228,7 @@ private fun pythonJsonString(value: String): String = buildString(value.length +
             '\t' -> append("\\t")
             '\b' -> append("\\b")
             '\u000C' -> append("\\f")
-            else -> if (character < ' ' || character > '\u007f') {
+            else -> if (character < ' ' || character > '\u007e') {
                 append("\\u" + character.code.toString(16).padStart(4, '0'))
             } else {
                 append(character)
