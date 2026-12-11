@@ -27,7 +27,10 @@ class PairScreenTest {
         var cleared = 0
         compose.setContent {
             RoboPartyTheme {
-                PairScreen(state = UiState(), actions = noopActions { cleared++ })
+                PairScreen(
+                    state = UiState(),
+                    actions = noopActions(onClearCredentials = { cleared++ }),
+                )
             }
         }
 
