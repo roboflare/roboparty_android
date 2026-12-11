@@ -44,9 +44,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * In-process rp_server used by the end-to-end suite.
  *
- * Serves HTTPS pairing endpoints behind a pinned self-signed certificate and the JSON
- * `/ws-json` control channel, including challenge authentication, lease, heartbeat,
- * control, telemetry, and software stop.
+ * Serves HTTPS pairing endpoints behind a pinned self-signed certificate plus the
+ * JSON `/ws-json` and binary `/ws` control channels, including authentication,
+ * lease, heartbeat, control, telemetry, policy, reset and software stop.
  */
 class MockRobotServer(
     private val appKey: AppKeyProvider,
@@ -90,6 +90,22 @@ class MockRobotServer(
     /** Protocol version advertised in `auth_result`; below 2 makes the client refuse. */
     @Volatile
     var authProtocolVersion: Int? = 2
+
+    /** Protocol version advertised in the binary `conn` event on `/ws`. */
+    @Volatile
+    var connProtocolVersion = 2
+
+    /** When false, `/ws` upgrades without echoing the negotiated subprotocol. */
+    @Volatile
+    var echoProtoSubprotocol = true
+
+    /** Makes the mock answer `policy` envelopes with `STATE_FAIL`. */
+    @Volatile
+    var policyFailure = false
+
+    /** Makes the mock answer `reset` envelopes with `RESPONSE_STATUS_FAIL`. */
+    @Volatile
+    var resetDeny = false
 
     /** When set, only this bearer token is accepted; anything else gets `auth_result{ok:false}`. */
     @Volatile
@@ -286,7 +302,9 @@ class MockRobotServer(
                 val response = MockResponse().withWebSocketUpgrade(
                     RobotSocket(request.getHeader("Authorization"), proto = true),
                 )
-                if (subprotocol != null) response.addHeader("Sec-WebSocket-Protocol", subprotocol)
+                if (echoProtoSubprotocol && subprotocol != null) {
+                    response.addHeader("Sec-WebSocket-Protocol", subprotocol)
+                }
                 response
             }
 
@@ -337,7 +355,7 @@ class MockRobotServer(
                         conn = ConnResponse(
                             connected = true,
                             hardware_ok = true,
-                            protocol_version = 2,
+                            protocol_version = connProtocolVersion,
                             features = FEATURES.toList(),
                         ),
                     ),
@@ -394,10 +412,10 @@ class MockRobotServer(
             val envelope = runCatching { Envelope.ADAPTER.decode(bytes) }.getOrNull() ?: return
             receivedBinary += envelope
             envelope.policy_command?.let { command ->
-                val state = if (command.action == PolicyCommand.Action.ACTION_START) {
-                    PolicyResponse.State.STATE_RUNNING
-                } else {
-                    PolicyResponse.State.STATE_STOPPED
+                val state = when {
+                    policyFailure -> PolicyResponse.State.STATE_FAIL
+                    command.action == PolicyCommand.Action.ACTION_START -> PolicyResponse.State.STATE_RUNNING
+                    else -> PolicyResponse.State.STATE_STOPPED
                 }
                 sendEnvelope(
                     webSocket,
@@ -406,16 +424,16 @@ class MockRobotServer(
                             name = command.name,
                             state = state,
                             pid = 42,
-                            exit_code = 0,
-                            message = "ok",
-                            ready = true,
+                            exit_code = if (policyFailure) 1 else 0,
+                            message = if (policyFailure) "policy rejected" else "ok",
+                            ready = !policyFailure,
                             updated_at_ms = System.currentTimeMillis(),
                         ),
                     ),
                 )
             }
             envelope.reset?.let { command ->
-                val status = if (command.token.isBlank()) {
+                val status = if (resetDeny || command.token.isBlank()) {
                     ResponseStatus.RESPONSE_STATUS_FAIL
                 } else {
                     ResponseStatus.RESPONSE_STATUS_OK

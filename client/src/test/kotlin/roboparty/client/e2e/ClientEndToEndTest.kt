@@ -17,9 +17,13 @@ import roboparty.protocol.ControlInput
 import roboparty.protocol.Direction
 import roboparty.protocol.GameButton
 import roboparty.protocol.LeaseBusyException
+import roboparty.protocol.ProtocolException
 import roboparty.protocol.ProtoButton
+import roboparty.protocol.StopFailedException
 import roboparty.protocol.StoppedException
+import roboparty.protocol.TransportException
 import roboparty.protocol.TransportKind
+import java.io.IOException
 import java.security.KeyPairGenerator
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -401,14 +405,187 @@ class ClientEndToEndTest {
                     session.updateInput(
                         ControlInput(
                             buttons = setOf(GameButton.B),
-                            protoButtons = setOf(ProtoButton.LS),
+                            protoButtons = setOf(
+                                ProtoButton.LS,
+                                ProtoButton.RS,
+                                ProtoButton.START,
+                                ProtoButton.SELECT,
+                                ProtoButton.MODE,
+                            ),
                         ),
                     )
                     awaitTrue {
                         robot.receivedBinary.any { envelope ->
-                            envelope.control?.buttons?.any { it.id == 12 && it.state.name == "BUTTON_STATE_DOWN" } == true
+                            val downNames = envelope.control?.buttons
+                                ?.filter { it.state.name == "BUTTON_STATE_DOWN" }
+                                ?.map { it.button.name }
+                                .orEmpty()
+                            setOf(
+                                "BUTTON_LS",
+                                "BUTTON_RS",
+                                "BUTTON_START",
+                                "BUTTON_SELECT",
+                                "BUTTON_MODE",
+                            ).all(downNames::contains)
                         }
                     }
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `expired pairing uri is rejected before any network call`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            val uri = robot.pairingUri(robot.signedPairingPayload(expiresInSeconds = -1))
+            val error = assertFailsWith<IllegalArgumentException> { PairingUriParser.parse(uri) }
+            assertTrue(error.message.orEmpty().contains("expired", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `pairing endpoint failures surface over https`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val config = RobotConnectionConfig("localhost", robot.port)
+                val payload = robot.signedPairingPayload()
+
+                robot.identityStatus = 500
+                val identityError = assertFailsWith<IllegalStateException> {
+                    PairingRepository(config, robot.pinHex).fetchIdentity()
+                }
+                assertTrue(identityError.message.orEmpty().contains("HTTP 500"))
+
+                robot.identityStatus = 200
+                robot.registerStatus = 400
+                robot.registerBody = """{"error":{"code":"PAIR_DENIED"}}"""
+                val registerError = assertFailsWith<IllegalStateException> {
+                    PairingRepository(config, robot.pinHex).register(payload, appKey)
+                }
+                assertTrue(registerError.message.orEmpty().contains("PAIR_DENIED"))
+            }
+        }
+    }
+
+    @Test
+    fun `json auth rejects an expired bearer and an old protocol version`(): Unit = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                robot.expectedBearerToken = "valid-token"
+                val bearerSession = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    val error = assertFailsWith<AuthException> { bearerSession.connect("expired-token") }
+                    assertEquals("AUTH_FAILED", error.code)
+                    assertTrue(error.message.orEmpty().contains("token expired"))
+                } finally {
+                    bearerSession.close()
+                }
+
+                robot.expectedBearerToken = null
+                robot.authProtocolVersion = 1
+                val oldVersionSession = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    assertFailsWith<ProtocolException> { oldVersionSession.connect() }
+                } finally {
+                    oldVersionSession.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `stop failure keeps the lease and surfaces a typed error`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                robot.stopStatus = "failed"
+                val session = RobotSession(
+                    RobotConnectionConfig("localhost", robot.port),
+                    robot.pinHex,
+                    appKey,
+                )
+                try {
+                    session.connect()
+                    session.acquire()
+                    val error = assertFailsWith<StopFailedException> { session.requestStop() }
+                    assertTrue(error.message.orEmpty().contains("operator"))
+                    assertEquals(SessionPhase.LEASED, session.state.value.phase)
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `proto handshake rejects a missing subprotocol echo and an old conn version`(): Unit = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                val config = RobotConnectionConfig(
+                    "localhost",
+                    robot.port,
+                    transport = TransportKind.PROTO,
+                )
+
+                robot.echoProtoSubprotocol = false
+                val noEchoSession = RobotSession(config, robot.pinHex, appKey)
+                try {
+                    val error = assertFailsWith<IOException> { noEchoSession.connect("service-token") }
+                    assertTrue(error.message.orEmpty().contains("did not negotiate"))
+                } finally {
+                    noEchoSession.close()
+                }
+
+                robot.echoProtoSubprotocol = true
+                robot.connProtocolVersion = 1
+                val oldConnSession = RobotSession(config, robot.pinHex, appKey)
+                try {
+                    assertFailsWith<ProtocolException> { oldConnSession.connect("service-token") }
+                } finally {
+                    oldConnSession.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `proto policy and reset rejections keep the session usable`() = runBlocking {
+        val appKey = newAppKey()
+        MockRobotServer(appKey).use { robot ->
+            withTimeout(30_000) {
+                robot.policyFailure = true
+                robot.resetDeny = true
+                val config = RobotConnectionConfig(
+                    "localhost",
+                    robot.port,
+                    transport = TransportKind.PROTO,
+                )
+                val session = RobotSession(config, robot.pinHex, appKey)
+                try {
+                    session.connect("service-token")
+                    session.acquire()
+
+                    val policy = assertFailsWith<TransportException> { session.policyStart("walk") }
+                    assertEquals("POLICY_FAILED", policy.code)
+                    assertTrue(policy.message.orEmpty().contains("policy rejected"))
+
+                    val reset = assertFailsWith<AuthException> { session.reset("service-token") }
+                    assertEquals("FORBIDDEN", reset.code)
+                    assertEquals(SessionPhase.LEASED, session.state.value.phase)
                 } finally {
                     session.close()
                 }

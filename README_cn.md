@@ -270,7 +270,7 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 
 ## 🧪 端到端测试
 
-`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个进程内 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 与二进制 `/ws` 两条通道。套件共 11 个 `@Test` 方法，驱动真实的客户端链路：
+`:roboparty-client:e2eTest` 会在测试 JVM 内启动一个进程内 mock rp_server：使用自签证书并固定 SPKI pin 的 HTTPS 配对端点，以及 JSON `/ws-json` 与二进制 `/ws` 两条通道。套件共 17 个 `@Test` 方法，驱动真实的客户端链路：
 
 1. 通过固定 pin 的 TLS 完成配对：解析签名的 `roboparty://pair` URI、请求 `/identity`、验证 Ed25519 签名，并通过 `/pair/register` 注册 P-256 App 公钥；
 2. 跑完一次完整会话：challenge-response 鉴权（服务端验证 ECDSA 签名）、获取租约、发送控制帧与心跳、接收遥测、在他人持有租约时收到 `CONTROL_BUSY` error 帧（会话必须保持可重试），并确认软件停止；
@@ -282,7 +282,13 @@ Gradle Wrapper 固定为 Gradle 9.6.0，并带 `distributionSha256Sum`。Android
 8. 服务端无关闭握手直接断链时，会话进入 `ERROR` 且 `leased = false`；
 9. 未注册的 App key 会被以 `AUTH_FAILED` 拒绝；
 10. 拒绝证书与 pin 不匹配、以及签发给其他机器人的配对载荷；
-11. 完成 protobuf `/ws` 握手、解码二进制 `conn` 事件、发送二进制控制/信封，并覆盖 policy、reset 与 fire-and-forget `skill_action` 帧。
+11. 完成 protobuf `/ws` 握手、解码二进制 `conn` 事件、发送二进制控制/信封，覆盖 policy、reset 与 fire-and-forget `skill_action`，并验证五个额外按键全部上线；
+12. 在任何网络请求之前拒绝已过期的配对 URI；
+13. 从固定 pin 的 HTTPS 端点暴露 `/identity` 与 `/pair/register` 的 HTTP 失败；
+14. 拒绝过期 bearer token 与低于协议 v2 的 JSON `auth_result`；
+15. 软件停止失败时抛出 `StopFailedException`，同时保留租约；
+16. 拒绝未回显 `roboparty.v2.proto` 的 `/ws` 升级，以及低于协议 v2 的二进制 `conn`；
+17. 将 PROTO `policy`/`reset` 拒绝信封映射为类型化错误，且不破坏已持有租约的会话。
 
 > 这些用例背后的服务端是 `MockRobotServer`——测试代码手写的 `MockWebServer` + 自签证书 + JSON/protobuf 帧，并非 `roboparty_rp_server` 的录制。用例全绿只证明客户端行为符合断言，**不证明真实服务端契约**；契约（URI 载荷形状、被签字节、子协议协商、租约/错误帧）必须用 `realServerContractTest` 对照 rp_server 本身核对。
 

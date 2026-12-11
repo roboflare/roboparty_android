@@ -270,7 +270,7 @@ The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. And
 
 ## 🧪 End-to-end tests
 
-`:roboparty-client:e2eTest` boots an in-process mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus both the JSON `/ws-json` and binary `/ws` channels. The suite has 11 `@Test` methods that drive the production client:
+`:roboparty-client:e2eTest` boots an in-process mock rp_server inside the test JVM: HTTPS pairing endpoints behind a pinned self-signed certificate, plus both the JSON `/ws-json` and binary `/ws` channels. The suite has 17 `@Test` methods that drive the production client:
 
 1. pair over pinned TLS: decode the signed `roboparty://pair` URI, fetch `/identity`, verify the Ed25519 signature, and register the P-256 app key through `/pair/register`;
 2. run a full session: challenge-response auth (server-verified ECDSA), lease, control frames, heartbeats, telemetry, a `CONTROL_BUSY` error frame while another operator holds the lease (the session must stay retryable), and a software stop;
@@ -282,7 +282,13 @@ The Gradle wrapper is pinned to Gradle 9.6.0 with a `distributionSha256Sum`. And
 8. move to `ERROR` with `leased = false` when the server drops the socket without a close handshake;
 9. refuse an unregistered app key with `AUTH_FAILED`;
 10. reject a certificate that does not match the pin and payloads signed for another robot;
-11. complete the protobuf `/ws` handshake, decode the binary `conn` event, send binary control/envelopes, and exercise policy, reset and fire-and-forget `skill_action` frames.
+11. complete the protobuf `/ws` handshake, decode the binary `conn` event, send binary control/envelopes, exercise policy, reset and fire-and-forget `skill_action`, and map all five extra buttons on the wire;
+12. reject an expired pairing URI before making any network call;
+13. surface `/identity` and `/pair/register` HTTP failures from the pinned HTTPS endpoints;
+14. reject an expired bearer token and a JSON `auth_result` below protocol v2;
+15. surface a failed software stop as `StopFailedException` while keeping the lease;
+16. reject a `/ws` upgrade that does not echo `roboparty.v2.proto` and a binary `conn` below protocol v2;
+17. map PROTO `policy`/`reset` rejection envelopes to typed errors without breaking the leased session.
 
 > The server behind these cases is `MockRobotServer` — hand-written test code (`MockWebServer` + a self-signed certificate + JSON and protobuf frames built in the test). It is not a recording of `roboparty_rp_server`. A green run proves the client behaves as the assertions say; it does **not** prove the real server contract, so contract changes must be checked with `realServerContractTest` against rp_server itself (URI payload shape, signature bytes, subprotocol negotiation, lease/error frames).
 
