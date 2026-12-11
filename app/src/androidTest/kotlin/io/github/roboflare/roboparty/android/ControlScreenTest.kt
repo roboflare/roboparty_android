@@ -5,6 +5,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.github.roboflare.roboparty.android.ui.ControlScreen
 import io.github.roboflare.roboparty.android.ui.theme.RoboPartyTheme
 import org.junit.Assert.assertEquals
@@ -30,9 +31,9 @@ class ControlScreenTest {
             }
         }
 
-        compose.onNodeWithText("启动策略").assertDoesNotExist()
-        compose.onNodeWithText("扩展按钮（仅 Protobuf）").assertDoesNotExist()
-        compose.onNodeWithText("急停").assertExists()
+        compose.onNodeWithText(label(R.string.policy_start)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.extra_buttons)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.estop)).assertExists()
     }
 
     @Test
@@ -52,13 +53,16 @@ class ControlScreenTest {
             }
         }
 
-        compose.onNodeWithText("启动策略").performScrollTo().assertExists()
-        compose.onNodeWithText("发送动作（仅记录）").performScrollTo().assertExists()
-        compose.onNodeWithText("动作已发送：req-42").assertExists()
+        compose.onNodeWithText(label(R.string.policy_start)).performScrollTo().assertExists()
+        compose.onNodeWithText(label(R.string.skill_action_send)).performScrollTo().assertExists()
+        compose.onNodeWithText(label(R.string.skill_sent, "req-42")).assertExists()
         compose.onNodeWithText("LS").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(ProtoButton.LS to true, protoButton)
     }
+
+    private fun label(id: Int, vararg args: Any): String =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(id, *args)
 
     private fun noopActions(
         onProtoButton: (ProtoButton, Boolean) -> Unit = { _, _ -> },

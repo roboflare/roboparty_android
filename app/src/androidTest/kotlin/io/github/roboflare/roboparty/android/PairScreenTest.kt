@@ -5,6 +5,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.github.roboflare.roboparty.android.ui.PairScreen
 import io.github.roboflare.roboparty.android.ui.theme.RoboPartyTheme
 import org.junit.Assert.assertEquals
@@ -30,9 +31,9 @@ class PairScreenTest {
             }
         }
 
-        compose.onNodeWithText("配对 URI").assertExists()
-        compose.onNodeWithText("配对并保存").assertExists()
-        compose.onNodeWithText("清除凭据并重新配对").performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.pairing_uri)).assertExists()
+        compose.onNodeWithText(label(R.string.pair_save)).assertExists()
+        compose.onNodeWithText(label(R.string.clear_credentials)).performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(1, cleared)
     }
@@ -49,8 +50,8 @@ class PairScreenTest {
             }
         }
 
-        compose.onNodeWithText("传输协议").assertExists()
-        compose.onNodeWithText("Protobuf (/ws)").performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.transport_label)).assertExists()
+        compose.onNodeWithText(label(R.string.transport_proto)).performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(TransportKind.PROTO, selected)
     }
@@ -66,8 +67,11 @@ class PairScreenTest {
             }
         }
 
-        compose.onNodeWithText("连接 Control").assertExists()
+        compose.onNodeWithText(label(R.string.connect_control)).assertExists()
     }
+
+    private fun label(id: Int, vararg args: Any): String =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(id, *args)
 
     private fun pairedRobot() = PairedRobot(
         host = "10.0.0.5",
